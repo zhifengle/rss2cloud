@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"sort"
 
 	"github.com/spf13/cobra"
@@ -105,9 +106,15 @@ var (
 
 			var st *store.Store
 			if !cfg.P115.DisableCache {
-				if opened, openErr := store.NewWithPath(cfg.Database.Path); openErr == nil {
+				if _, statErr := os.Stat(cfg.Database.Path); statErr == nil {
+					opened, openErr := store.NewWithPath(cfg.Database.Path)
+					if openErr != nil {
+						return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, openErr), openErr)
+					}
 					st = opened
 					defer st.Close()
+				} else if !os.IsNotExist(statErr) {
+					return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, statErr), statErr)
 				}
 			}
 
@@ -198,7 +205,7 @@ func selectRSSFeeds(cfg *config.Config, args []string, name string, all bool) ([
 		url := args[0]
 		for _, list := range cfg.RSS {
 			for _, f := range list {
-				if f.Url == url {
+				if rsssite.IsSameRSSURL(f.Url, url) {
 					return []rsssite.RssConfig{{
 						Name: f.Name, Url: f.Url, Cid: f.Cid, SavePath: f.SavePath,
 						Filter: f.Filter, Exclude: f.Exclude, Expiration: f.Expiration,

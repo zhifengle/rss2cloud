@@ -16,6 +16,8 @@ type extFakeDriver struct {
 	entryLbls  map[string][]string
 	uploaded   []Entry
 	linkResult LinkResult
+
+	listLabelsCalls int
 }
 
 func newExtFakeDriver() *extFakeDriver {
@@ -50,6 +52,7 @@ func (d *extFakeDriver) ListStarred(_ context.Context) ([]Entry, error) {
 }
 
 func (d *extFakeDriver) ListLabels(_ context.Context) ([]Label, error) {
+	d.listLabelsCalls++
 	return append([]Label(nil), d.labels...), nil
 }
 
@@ -152,5 +155,32 @@ func TestSessionExtCapabilities(t *testing.T) {
 	entry, err := s.Upload(ctx, "/anime", "new.txt", 5, bytes.NewReader([]byte("hello")))
 	if err != nil || entry.Name != "new.txt" || entry.Size != 5 {
 		t.Fatalf("Upload: %+v err=%v", entry, err)
+	}
+}
+
+func TestSetLabelsListsLabelsOnce(t *testing.T) {
+	ctx := context.Background()
+	d := newExtFakeDriver()
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if _, err := s.CreateLabel(ctx, "watch", "blue"); err != nil {
+		t.Fatalf("CreateLabel: %v", err)
+	}
+
+	entry, lbls, err := s.SetLabels(ctx, "/notes.txt", []string{"keep", "watch"})
+	if err != nil {
+		t.Fatalf("SetLabels: %v", err)
+	}
+	if entry.ID != "2" || len(lbls) != 2 {
+		t.Fatalf("unexpected SetLabels result: entry=%+v labels=%+v", entry, lbls)
+	}
+	if d.listLabelsCalls != 1 {
+		t.Fatalf("expected ListLabels to be called once, got %d", d.listLabelsCalls)
+	}
+	got := d.entryLbls["2"]
+	if len(got) != 2 || got[0] != "l1" || got[1] != "l2" {
+		t.Fatalf("unexpected entry labels: %+v", got)
 	}
 }

@@ -145,3 +145,32 @@ func TestFsUploadLocalValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestFsCommandsRejectNegativeLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"ls", []string{"fs", "ls", "--limit=-1", "--json"}},
+		{"search", []string{"fs", "search", "/", "ep", "--limit=-1", "--json"}},
+		{"star_list", []string{"fs", "star", "list", "--limit=-1", "--json"}},
+		{"label_files", []string{"fs", "label", "files", "id1", "--limit=-1", "--json"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetB2Flags(t)
+			var stdout, stderr bytes.Buffer
+			code := executeWith(tc.args, &stdout, &stderr)
+			if code != ExitInvalidArgs {
+				t.Fatalf("exit=%d want=2 stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+			var env jsonEnvelope
+			if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+				t.Fatalf("invalid JSON: %v raw=%q", err, stdout.String())
+			}
+			if env.OK || env.Error == nil || env.Error.Code != "INVALID_ARGS" {
+				t.Fatalf("expected INVALID_ARGS, got %+v", env)
+			}
+		})
+	}
+}

@@ -179,7 +179,7 @@ func (s *Session) MkdirAll(ctx context.Context, target string) (Entry, error) {
 			return Entry{}, err
 		}
 		nextPath := path.Join(currentPath, seg)
-		next, err := s.driver.Lookup(ctx, current.ID, seg)
+		next, err := s.lookupChild(ctx, current, seg)
 		if err == nil {
 			if !next.IsDir() {
 				return Entry{}, ErrNotDirectory

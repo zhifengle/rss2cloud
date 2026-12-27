@@ -115,7 +115,7 @@ var (
 			if err != nil {
 				return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
 			}
-			if hasInline && isNonInteractive(cmd) {
+			if hasInline {
 				return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", "config.toml contains inline auth.cookies which overrides cookies_file; remove inline auth.cookies and use auth.cookies_file", nil)
 			}
 

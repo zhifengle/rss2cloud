@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zhifengle/rss2cloud/cloudfs"
+	"github.com/zhifengle/rss2cloud/config"
 	"github.com/zhifengle/rss2cloud/rsssite"
 	"github.com/zhifengle/rss2cloud/store"
 )
@@ -33,6 +34,12 @@ func resetB1Flags(t *testing.T) {
 	magnetDryRun = false
 	taskDeleteFiles = false
 	taskDeleteYes = false
+	clearTaskNum = 0
+	if f := rootCmd.Flags().Lookup("clear-task-type"); f != nil {
+		f.Changed = false
+	}
+	taskLimit = 50
+	historyLimit = 20
 	taskClearType = ""
 	taskClearDryRun = false
 	taskClearYes = false
@@ -71,6 +78,12 @@ func resetB1Flags(t *testing.T) {
 		magnetDryRun = false
 		taskDeleteFiles = false
 		taskDeleteYes = false
+		clearTaskNum = 0
+		if f := rootCmd.Flags().Lookup("clear-task-type"); f != nil {
+			f.Changed = false
+		}
+		taskLimit = 50
+		historyLimit = 20
 		taskClearType = ""
 		taskClearDryRun = false
 		taskClearYes = false
@@ -190,6 +203,16 @@ func TestAuthImportStdinSuccessAndInlineConflict(t *testing.T) {
 	code = executeWith([]string{"auth", "import", "--stdin", "--non-interactive", "--config", inlineCfg, "--json"}, &stdout, &stderr)
 	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "CONFIG_ERROR") {
 		t.Fatalf("inline conflict exit=%d stdout=%s", code, stdout.String())
+	}
+
+	// Inline auth.cookies conflict must also be rejected without --non-interactive.
+	resetB1Flags(t)
+	activeIn = strings.NewReader(rawCookie)
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWith([]string{"auth", "import", "--stdin", "--config", inlineCfg, "--json"}, &stdout, &stderr)
+	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "CONFIG_ERROR") {
+		t.Fatalf("inline conflict without non-interactive exit=%d stdout=%s", code, stdout.String())
 	}
 }
 
@@ -321,5 +344,149 @@ func TestFsSearchRejectsInvalidAndMutexFlags(t *testing.T) {
 	var env jsonEnvelope
 	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil || env.OK {
 		t.Fatalf("unexpected envelope: %+v err=%v", env, err)
+	}
+}
+
+func TestDoctorDoesNotCreateDatabaseParent(t *testing.T) {
+	resetB1Flags(t)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "missing-parent", "nested", "test.sqlite")
+	cfgPath := filepath.Join(dir, "config.toml")
+	content := fmt.Sprintf("[database]\npath = %q\n", dbPath)
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write config.toml: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := executeWith([]string{"doctor", "--config", cfgPath, "--json"}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(filepath.Dir(dbPath)); !os.IsNotExist(err) {
+		t.Fatalf("doctor created non-existent database parent %s (err=%v)", filepath.Dir(dbPath), err)
+	}
+	if !strings.Contains(stdout.String(), `"writable": true`) {
+		t.Fatalf("expected writable=true for non-existent db under existing ancestor, got %s", stdout.String())
+	}
+}
+
+func TestSelectRSSFeedsMatchesNormalizedURL(t *testing.T) {
+	cfg := &config.Config{
+		RSS: map[string][]config.RssConfig{
+			"mikanani.me": {
+				{
+					Name:     "frieren",
+					Url:      "https://mikanani.me/RSS/Bangumi/?bangumiId=1&order=date-desc",
+					SavePath: "/anime",
+				},
+			},
+		},
+	}
+	feeds, err := selectRSSFeeds(cfg, []string{"https://mikanani.me/RSS/Bangumi?order=date-desc&bangumiId=1"}, "", false)
+	if err != nil {
+		t.Fatalf("selectRSSFeeds: %v", err)
+	}
+	if len(feeds) != 1 || feeds[0].Name != "frieren" || feeds[0].SavePath != "/anime" {
+		t.Fatalf("expected normalized URL match, got %+v", feeds)
+	}
+}
+
+func TestTaskDestructiveGatesWithoutNonInteractiveFlag(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"clear_done_and_delete", []string{"task", "clear", "--type", "done-and-delete", "--json"}},
+		{"delete_with_files", []string{"task", "delete", "hash1", "--delete-files", "--json"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetB1Flags(t)
+			var stdout, stderr bytes.Buffer
+			code := executeWith(tc.args, &stdout, &stderr)
+			if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "CONFIRMATION_REQUIRED") {
+				t.Fatalf("expected CONFIRMATION_REQUIRED exit 2, got %d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestLegacyClearTaskTypeDestructiveGate(t *testing.T) {
+	resetB1Flags(t)
+	var stdout, stderr bytes.Buffer
+	code := executeWith([]string{"--clear-task-type", "5", "--non-interactive", "--json"}, &stdout, &stderr)
+	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "CONFIRMATION_REQUIRED") {
+		t.Fatalf("expected CONFIRMATION_REQUIRED exit 2, got %d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestLegacyClearTaskTypeRejectsZeroAndNegative(t *testing.T) {
+	cases := []string{"0", "-1"}
+	for _, val := range cases {
+		t.Run("val_"+val, func(t *testing.T) {
+			resetB1Flags(t)
+			var stdout, stderr bytes.Buffer
+			code := executeWith([]string{"--clear-task-type", val, "--json"}, &stdout, &stderr)
+			if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
+				t.Fatalf("--clear-task-type %s expected INVALID_ARGS exit 2, got %d stdout=%s stderr=%s", val, code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestTaskAndHistoryRejectNegativeLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"task_list", []string{"task", "list", "-n", "-1", "--json"}},
+		{"history", []string{"history", "-n", "-1", "--json"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetB1Flags(t)
+			var stdout, stderr bytes.Buffer
+			code := executeWith(tc.args, &stdout, &stderr)
+			if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
+				t.Fatalf("%s expected INVALID_ARGS exit 2, got %d stdout=%s stderr=%s", tc.name, code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestHistoryDoesNotCreateMissingDatabase(t *testing.T) {
+	resetB1Flags(t)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "missing.sqlite")
+	cfgPath := filepath.Join(dir, "config.toml")
+	content := fmt.Sprintf("[database]\npath = %q\n", dbPath)
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write config.toml: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := executeWith([]string{"history", "--config", cfgPath, "--json"}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("history exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var env jsonEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("invalid JSON: %v raw=%q", err, stdout.String())
+	}
+	if !env.OK {
+		t.Fatalf("expected ok=true, got %+v", env)
+	}
+	data, ok := env.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map data, got %T", env.Data)
+	}
+	if count, _ := data["count"].(float64); count != 0 {
+		t.Fatalf("count = %v, want 0", data["count"])
+	}
+	if items, _ := data["items"].([]any); items == nil || len(items) != 0 {
+		t.Fatalf("items = %#v, want empty slice", data["items"])
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("history created missing database %s (err=%v)", dbPath, err)
 	}
 }

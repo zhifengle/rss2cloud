@@ -165,6 +165,9 @@ var fsLabelFilesCmd = &cobra.Command{
 	Short: "List cloud entries matching a label",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if fsLabelFilesLimit < 0 {
+			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+		}
 		ctx := context.Background()
 		session, err := initFsSession(ctx, cmd)
 		if err != nil {

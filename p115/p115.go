@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -201,7 +200,7 @@ type RssRunResult struct {
 
 func (ag *Agent) offlineAddURLWithThrottle(urls []string, opts *option.OfflineAddOptions) ([]string, error) {
 	var hashes []string
-	err := defaultThrottle.DoWithRetry(context.Background(), "offline.add", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, nil, func() error {
+	err := defaultThrottle.DoWithRetryPolicy(context.Background(), "offline.add", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, false, nil, func() error {
 		h, callErr := ag.Agent.OfflineAddUrl(urls, opts)
 		if callErr != nil {
 			return callErr
@@ -438,7 +437,10 @@ type UserQuotaInfo struct {
 // GetUserInfo retrieves the signed-in 115 account info.
 func (ag *Agent) GetUserInfo() (elevengo.UserInfo, error) {
 	var info elevengo.UserInfo
-	if err := ag.Agent.UserGet(&info); err != nil {
+	err := defaultThrottle.DoWithRetry(context.Background(), "user.get", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, nil, func() error {
+		return ag.Agent.UserGet(&info)
+	})
+	if err != nil {
 		return info, NormalizeError(err)
 	}
 	return info, nil
@@ -447,7 +449,10 @@ func (ag *Agent) GetUserInfo() (elevengo.UserInfo, error) {
 // GetStorageInfo retrieves 115 cloud storage space usage.
 func (ag *Agent) GetStorageInfo() (elevengo.StorageInfo, error) {
 	var info elevengo.StorageInfo
-	if err := ag.Agent.StorageStat(&info); err != nil {
+	err := defaultThrottle.DoWithRetry(context.Background(), "storage.stat", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, nil, func() error {
+		return ag.Agent.StorageStat(&info)
+	})
+	if err != nil {
 		return info, NormalizeError(err)
 	}
 	return info, nil
@@ -485,7 +490,10 @@ func (ag *Agent) OfflineDelete(hashes []string, deleteFiles bool) error {
 	if deleteFiles {
 		opts = append(opts, option.OfflineDelete().DeleteDownloadedFiles())
 	}
-	return NormalizeError(ag.Agent.OfflineDelete(hashes, opts...))
+	err := defaultThrottle.DoWithRetryPolicy(context.Background(), "offline.delete", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, false, nil, func() error {
+		return ag.Agent.OfflineDelete(hashes, opts...)
+	})
+	return NormalizeError(err)
 }
 
 // FeedPreview summarizes a read-only RSS fetch, filter, and dedup check.
@@ -594,14 +602,25 @@ func (ag *Agent) RunRssFeeds(feeds []rsssite.RssConfig, dryRun bool) (RssRunResu
 
 func (ag *Agent) OfflineClear(num int) (err error) {
 	flag := elevengo.OfflineClearFlag(num)
-	return NormalizeError(ag.Agent.OfflineClear(flag))
+	err = defaultThrottle.DoWithRetryPolicy(context.Background(), "offline.clear", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, false, nil, func() error {
+		return ag.Agent.OfflineClear(flag)
+	})
+	return NormalizeError(err)
 }
 
 // ListOfflineTasksWithMeta returns current offline downloading tasks from 115
 // along with the total upstream task count and whether collection stopped early
 // due to limit.
 func (ag *Agent) ListOfflineTasksWithMeta(limit int, include func(*elevengo.OfflineTask) bool) ([]elevengo.OfflineTask, int, bool, error) {
-	it, err := ag.Agent.OfflineIterate()
+	var it elevengo.Iterator[elevengo.OfflineTask]
+	err := defaultThrottle.DoWithRetry(context.Background(), "offline.list", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, nil, func() error {
+		iter, callErr := ag.Agent.OfflineIterate()
+		if callErr != nil {
+			return callErr
+		}
+		it = iter
+		return nil
+	})
 	if err != nil {
 		return nil, 0, false, NormalizeError(err)
 	}
@@ -633,15 +652,24 @@ func (ag *Agent) ListOfflineTasks(limit int, include func(*elevengo.OfflineTask)
 	return tasks, err
 }
 
-func SaveCookies(agent *elevengo.Agent) {
+// SaveCookiesWithError exports the agent credentials and writes them atomically
+// to the configured cookie file.
+func SaveCookiesWithError(agent *elevengo.Agent) error {
 	cr := &elevengo.Credential{}
 	agent.CredentialExport(cr)
 	cookies := fmt.Sprintf("UID=%s; CID=%s; SEID=%s; KID=%s", cr.UID, cr.CID, cr.SEID, cr.KID)
 
 	// Determine save location using config package
 	savePath := determineCookieSavePath()
-	if err := os.WriteFile(savePath, []byte(cookies), 0600); err != nil {
-		log.Printf("failed to save cookies to %s: %v\n", savePath, err)
+	if err := config.WriteCookiesFileAtomic(savePath, cookies); err != nil {
+		return fmt.Errorf("write cookies to %s: %w", savePath, err)
+	}
+	return nil
+}
+
+func SaveCookies(agent *elevengo.Agent) {
+	if err := SaveCookiesWithError(agent); err != nil {
+		log.Printf("failed to save cookies: %v\n", err)
 	}
 }
 
@@ -707,7 +735,10 @@ func QrcodeLogin() (*Agent, error) {
 		time.Sleep(200 * time.Millisecond)
 		success, err := agent.QrcodePoll(session)
 		if success {
-			SaveCookies(agent)
+			if err := SaveCookiesWithError(agent); err != nil {
+				DisposeQrcode()
+				return nil, fmt.Errorf("save cookies: %w", err)
+			}
 			DisposeQrcode()
 
 			storeInstance, err := store.NewWithPath(databasePath)

@@ -42,6 +42,15 @@ var (
 			}
 		},
 		RunE: func(cmd *cobra.Command, _args []string) error {
+			clearTaskRequested := cmd.Flags().Changed("clear-task-type") || clearTaskNum != 0
+			if clearTaskRequested {
+				if clearTaskNum < 1 || clearTaskNum > 6 {
+					return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --clear-task-type %d: must be 1-6", clearTaskNum), nil)
+				}
+				if (clearTaskNum == 5 || clearTaskNum == 6) && isNonInteractive(cmd) {
+					return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", "deprecated --clear-task-type 5/6 deletes files; use 'rss2cloud task clear --type done-and-delete|all-and-delete --yes'", nil)
+				}
+			}
 			if _, err := initAgent(cmd); err != nil {
 				return err
 			}
@@ -59,10 +68,7 @@ var (
 				}
 				return nil
 			}
-			if clearTaskNum > 0 {
-				if clearTaskNum < 1 || clearTaskNum > 6 {
-					return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --clear-task-type %d: must be 1-6", clearTaskNum), nil)
-				}
+			if clearTaskRequested {
 				if err := pAgent.OfflineClear(clearTaskNum - 1); err != nil {
 					return err
 				}
@@ -125,6 +131,7 @@ var (
 			}
 			if magnetStdin {
 				scanner := bufio.NewScanner(inReader())
+				scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 				for scanner.Scan() {
 					if line := strings.TrimSpace(scanner.Text()); line != "" {
 						magnets = append(magnets, line)

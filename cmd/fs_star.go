@@ -79,6 +79,9 @@ var fsStarListCmd = &cobra.Command{
 	Short: "List starred cloud entries",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if fsStarListLimit < 0 {
+			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+		}
 		ctx := context.Background()
 		session, err := initFsSession(ctx, cmd)
 		if err != nil {

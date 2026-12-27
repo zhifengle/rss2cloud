@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"time"
 
@@ -45,10 +46,29 @@ var historyCmd = &cobra.Command{
 	Use:   "history",
 	Short: "List offline submission history from the local database",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if historyLimit < 0 {
+			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+		}
 		cliParams := buildCLIParams(cmd)
 		cfg, _, err := config.LoadWithOptions(cliParams, config.LoadOptions{})
 		if err != nil {
 			return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
+		}
+		if _, statErr := os.Stat(cfg.Database.Path); statErr != nil {
+			if os.IsNotExist(statErr) {
+				if globalJSON {
+					writeJSONSuccess(cmd, map[string]any{
+						"count":     0,
+						"total":     0,
+						"truncated": false,
+						"items":     []historyItemJSON{},
+					})
+					return nil
+				}
+				fmt.Fprintln(outWriter(), "no history records")
+				return nil
+			}
+			return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", statErr.Error(), statErr)
 		}
 		st, err := store.NewWithPath(cfg.Database.Path)
 		if err != nil {

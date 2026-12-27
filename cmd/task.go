@@ -72,6 +72,9 @@ var compactTaskNameTags = map[string]bool{
 }
 
 func runTaskList(cmd *cobra.Command) error {
+	if taskLimit < 0 {
+		return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+	}
 	if err := validateTaskStatus(taskStatus); err != nil {
 		return err
 	}
@@ -147,8 +150,8 @@ var taskDeleteCmd = &cobra.Command{
 	Short: "Delete offline tasks by info hash",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if taskDeleteFiles && !taskDeleteYes && isNonInteractive(cmd) {
-			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", "--delete-files requires --yes in non-interactive mode", nil)
+		if taskDeleteFiles && !taskDeleteYes {
+			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", "--delete-files requires --yes", nil)
 		}
 		if _, err := initAgent(cmd); err != nil {
 			return err
@@ -179,8 +182,8 @@ var taskClearCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if destructive && !taskClearYes && !taskClearDryRun && isNonInteractive(cmd) {
-			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", fmt.Sprintf("task clear --type %s requires --yes in non-interactive mode", taskClearType), nil)
+		if destructive && !taskClearYes && !taskClearDryRun {
+			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", fmt.Sprintf("task clear --type %s requires --yes", taskClearType), nil)
 		}
 		if taskClearDryRun {
 			data := map[string]any{
@@ -225,11 +228,11 @@ func init() {
 	taskListCmd.Flags().BoolVar(&taskFullName, "full-name", false, "show the original task name without tag removal or truncation")
 
 	taskDeleteCmd.Flags().BoolVar(&taskDeleteFiles, "delete-files", false, "also delete downloaded cloud files")
-	taskDeleteCmd.Flags().BoolVar(&taskDeleteYes, "yes", false, "confirm destructive deletion in non-interactive mode")
+	taskDeleteCmd.Flags().BoolVar(&taskDeleteYes, "yes", false, "confirm destructive deletion")
 
 	taskClearCmd.Flags().StringVar(&taskClearType, "type", "", "clear type: done|all|failed|running|done-and-delete|all-and-delete")
 	taskClearCmd.Flags().BoolVar(&taskClearDryRun, "dry-run", false, "preview without clearing tasks")
-	taskClearCmd.Flags().BoolVar(&taskClearYes, "yes", false, "confirm destructive *-and-delete clear in non-interactive mode")
+	taskClearCmd.Flags().BoolVar(&taskClearYes, "yes", false, "confirm destructive *-and-delete clear")
 
 	taskCmd.AddCommand(taskListCmd, taskDeleteCmd, taskClearCmd)
 	rootCmd.AddCommand(taskCmd)

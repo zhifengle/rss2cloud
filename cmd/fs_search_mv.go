@@ -71,7 +71,7 @@ var fsSearchMvCmd = &cobra.Command{
 			return nil
 		}
 
-		entries, err := session.SearchMove(ctx, searchRoot, keyword, targetDir, opts)
+		entries, err := session.ApplySearchMovePlan(ctx, plan)
 		if err != nil {
 			return err
 		}

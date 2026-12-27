@@ -59,6 +59,7 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 	}
 
 	seenIDs := make(map[string]struct{}, len(inputs))
+	conflictingIDs := make(map[string]struct{})
 	byParent := make(map[string][]resolvedItem)
 	affectedParents := make(map[string]struct{})
 	order := make([]resolvedItem, 0, len(inputs))
@@ -86,6 +87,7 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 			return result, err
 		}
 		if _, dup := seenIDs[entry.ID]; dup {
+			conflictingIDs[entry.ID] = struct{}{}
 			result.Conflicts = append(result.Conflicts, MoveConflict{
 				Source:       entry,
 				ConflictKind: classifyConflict(entry, entry),
@@ -132,6 +134,7 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 
 		for _, ri := range items {
 			if other, exists := oldNames[ri.newName]; exists && other.ID != ri.entry.ID {
+				conflictingIDs[ri.entry.ID] = struct{}{}
 				otherCopy := other
 				result.Conflicts = append(result.Conflicts, MoveConflict{
 					Source:       ri.entry,
@@ -142,6 +145,7 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 				continue
 			}
 			if prev, dup := newNameOwner[ri.newName]; dup {
+				conflictingIDs[ri.entry.ID] = struct{}{}
 				prevCopy := prev
 				result.Conflicts = append(result.Conflicts, MoveConflict{
 					Source:       ri.entry,
@@ -152,6 +156,7 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 				continue
 			}
 			if existing, exists := existingByName[ri.newName]; exists && existing.ID != ri.entry.ID {
+				conflictingIDs[ri.entry.ID] = struct{}{}
 				existingCopy := existing
 				result.Conflicts = append(result.Conflicts, MoveConflict{
 					Source:       ri.entry,
@@ -167,6 +172,9 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 
 	nameMap := make(map[string]string, len(order))
 	for _, ri := range order {
+		if _, conflicted := conflictingIDs[ri.entry.ID]; conflicted {
+			continue
+		}
 		result.Planned = append(result.Planned, BatchRenameItem{
 			ID:       ri.entry.ID,
 			ParentID: ri.entry.ParentID,
@@ -178,11 +186,14 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 		result.Rollback[ri.entry.ID] = ri.entry.Name
 	}
 
-	if dryRun || len(nameMap) == 0 {
+	if dryRun {
 		return result, nil
 	}
 	if len(result.Conflicts) > 0 {
 		return result, &MoveConflictError{Conflicts: result.Conflicts}
+	}
+	if len(nameMap) == 0 {
+		return result, nil
 	}
 
 	if err := br.BatchRename(ctx, nameMap); err != nil {

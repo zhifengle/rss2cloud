@@ -89,15 +89,31 @@ func checkDBWritable(dbPath string) (bool, string) {
 		}
 		_ = f.Close()
 		return true, ""
-	}
-	dir := filepath.Dir(dbPath)
-	if dir == "" {
-		dir = "."
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	} else if !os.IsNotExist(err) {
 		return false, err.Error()
 	}
-	tmp, err := os.CreateTemp(dir, ".rss2cloud-probe-*")
+	ancestor := filepath.Dir(dbPath)
+	if ancestor == "" {
+		ancestor = "."
+	}
+	for {
+		info, statErr := os.Stat(ancestor)
+		if statErr == nil {
+			if !info.IsDir() {
+				return false, fmt.Sprintf("database parent is not a directory: %s", ancestor)
+			}
+			break
+		}
+		if !os.IsNotExist(statErr) {
+			return false, statErr.Error()
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return false, fmt.Sprintf("no existing parent directory for %s", dbPath)
+		}
+		ancestor = parent
+	}
+	tmp, err := os.CreateTemp(ancestor, ".rss2cloud-probe-*")
 	if err != nil {
 		return false, err.Error()
 	}

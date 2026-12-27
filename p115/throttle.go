@@ -146,6 +146,21 @@ func (t *AdaptiveThrottle) DoWithRetry(
 	sleepFn func(context.Context, time.Duration) error,
 	fn func() error,
 ) error {
+	return t.DoWithRetryPolicy(ctx, key, maxAttempts, maxInlineWait, true, sleepFn, fn)
+}
+
+// DoWithRetryPolicy behaves like DoWithRetry but allows callers to disable
+// automatic retries on WAF_TIMEOUT errors (where server-side state may be
+// ambiguous for non-idempotent mutations).
+func (t *AdaptiveThrottle) DoWithRetryPolicy(
+	ctx context.Context,
+	key string,
+	maxAttempts int,
+	maxInlineWait time.Duration,
+	retryWAFTimeout bool,
+	sleepFn func(context.Context, time.Duration) error,
+	fn func() error,
+) error {
 	if maxAttempts <= 0 {
 		maxAttempts = defaultMaxRetryAttempts
 	}
@@ -184,7 +199,7 @@ func (t *AdaptiveThrottle) DoWithRetry(
 		rlErr.RetryAfterMs = wait.Milliseconds()
 		lastErr = rlErr
 
-		if attempt == maxAttempts-1 || wait > maxInlineWait {
+		if (rlErr.IsWAF && !retryWAFTimeout) || attempt == maxAttempts-1 || wait > maxInlineWait {
 			return rlErr
 		}
 	}

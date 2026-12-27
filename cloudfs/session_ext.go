@@ -53,6 +53,10 @@ func (s *Session) resolveLabel(ctx context.Context, labeler Labeler, idOrName st
 	if err != nil {
 		return Label{}, err
 	}
+	return resolveLabelFromList(labels, idOrName)
+}
+
+func resolveLabelFromList(labels []Label, idOrName string) (Label, error) {
 	for _, l := range labels {
 		if l.ID == idOrName {
 			return l, nil
@@ -125,8 +129,12 @@ func (s *Session) SetLabels(ctx context.Context, target string, labelRefs []stri
 	resolved := make([]Label, 0, len(labelRefs))
 	ids := make([]string, 0, len(labelRefs))
 	if len(labelRefs) > 0 {
+		labels, err := labeler.ListLabels(ctx)
+		if err != nil {
+			return Entry{}, nil, err
+		}
 		for _, ref := range labelRefs {
-			lbl, rErr := s.resolveLabel(ctx, labeler, ref)
+			lbl, rErr := resolveLabelFromList(labels, ref)
 			if rErr != nil {
 				return Entry{}, nil, rErr
 			}

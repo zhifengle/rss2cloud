@@ -17,6 +17,9 @@ var (
 )
 
 func filterAndSortEntries(entries []cloudfs.Entry, dirsOnly, filesOnly bool, sortBy string, limit int) ([]cloudfs.Entry, int, bool, error) {
+	if limit < 0 {
+		return nil, 0, false, newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+	}
 	if dirsOnly && filesOnly {
 		return nil, 0, false, newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--dirs-only and --files-only are mutually exclusive", nil)
 	}
@@ -65,6 +68,9 @@ var fsLsCmd = &cobra.Command{
 		}
 		if fsLsSort != "" && fsLsSort != "name" && fsLsSort != "size" {
 			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --sort %q: must be name|size", fsLsSort), nil)
+		}
+		if fsLsLimit < 0 {
+			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
 		}
 		ctx := context.Background()
 		session, err := initFsSession(ctx, cmd)

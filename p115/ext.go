@@ -55,47 +55,51 @@ func formatLabelColor(c elevengo.LabelColor) string {
 
 // SetStar implements cloudfs.Starrer.
 func (fs *FileSystem) SetStar(ctx context.Context, entryID string, star bool) error {
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
-	if err := fs.agent.FileSetStar(entryID, star); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.star", func() error {
+		return fs.agent.FileSetStar(entryID, star)
+	})
 }
 
 // ListStarred implements cloudfs.Starrer.
 func (fs *FileSystem) ListStarred(ctx context.Context) ([]cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return nil, err
-	}
-	it, err := fs.agent.FileWithStar()
+	var items []cloudfs.Entry
+	err := fs.runThrottled(ctx, "fs.star", func() error {
+		it, callErr := fs.agent.FileWithStar()
+		if callErr != nil {
+			return callErr
+		}
+		items = make([]cloudfs.Entry, 0, it.Count())
+		for _, f := range it.Items() {
+			items = append(items, entryFromFile(f))
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, mapError(err)
-	}
-	items := make([]cloudfs.Entry, 0, it.Count())
-	for _, f := range it.Items() {
-		items = append(items, entryFromFile(f))
+		return nil, err
 	}
 	return items, nil
 }
 
 // ListLabels implements cloudfs.Labeler.
 func (fs *FileSystem) ListLabels(ctx context.Context) ([]cloudfs.Label, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return nil, err
-	}
-	it, err := fs.agent.LabelIterate()
+	var labels []cloudfs.Label
+	err := fs.runThrottled(ctx, "fs.label", func() error {
+		it, callErr := fs.agent.LabelIterate()
+		if callErr != nil {
+			return callErr
+		}
+		labels = make([]cloudfs.Label, 0, it.Count())
+		for _, l := range it.Items() {
+			labels = append(labels, cloudfs.Label{
+				ID:    l.Id,
+				Name:  l.Name,
+				Color: formatLabelColor(l.Color),
+			})
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, mapError(err)
-	}
-	labels := make([]cloudfs.Label, 0, it.Count())
-	for _, l := range it.Items() {
-		labels = append(labels, cloudfs.Label{
-			ID:    l.Id,
-			Name:  l.Name,
-			Color: formatLabelColor(l.Color),
-		})
+		return nil, err
 	}
 	return labels, nil
 }
@@ -106,12 +110,13 @@ func (fs *FileSystem) CreateLabel(ctx context.Context, name, color string) (clou
 	if err != nil {
 		return cloudfs.Label{}, err
 	}
-	if err := fs.waitLimit(ctx); err != nil {
+	var id string
+	if err := fs.runThrottledMutation(ctx, "fs.label", func() error {
+		var callErr error
+		id, callErr = fs.agent.LabelCreate(name, c)
+		return callErr
+	}); err != nil {
 		return cloudfs.Label{}, err
-	}
-	id, err := fs.agent.LabelCreate(name, c)
-	if err != nil {
-		return cloudfs.Label{}, mapError(err)
 	}
 	return cloudfs.Label{
 		ID:    id,
@@ -122,38 +127,34 @@ func (fs *FileSystem) CreateLabel(ctx context.Context, name, color string) (clou
 
 // DeleteLabel implements cloudfs.Labeler.
 func (fs *FileSystem) DeleteLabel(ctx context.Context, labelID string) error {
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
-	if err := fs.agent.LabelDelete(labelID); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.label", func() error {
+		return fs.agent.LabelDelete(labelID)
+	})
 }
 
 // SetLabels implements cloudfs.Labeler.
 func (fs *FileSystem) SetLabels(ctx context.Context, entryID string, labelIDs []string) error {
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
-	if err := fs.agent.FileSetLabels(entryID, labelIDs...); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.label", func() error {
+		return fs.agent.FileSetLabels(entryID, labelIDs...)
+	})
 }
 
 // ListByLabel implements cloudfs.Labeler.
 func (fs *FileSystem) ListByLabel(ctx context.Context, labelID string) ([]cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return nil, err
-	}
-	it, err := fs.agent.FileWithLabel(labelID)
+	var items []cloudfs.Entry
+	err := fs.runThrottled(ctx, "fs.label", func() error {
+		it, callErr := fs.agent.FileWithLabel(labelID)
+		if callErr != nil {
+			return callErr
+		}
+		items = make([]cloudfs.Entry, 0, it.Count())
+		for _, f := range it.Items() {
+			items = append(items, entryFromFile(f))
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, mapError(err)
-	}
-	items := make([]cloudfs.Entry, 0, it.Count())
-	for _, f := range it.Items() {
-		items = append(items, entryFromFile(f))
+		return nil, err
 	}
 	return items, nil
 }
@@ -163,14 +164,13 @@ func (fs *FileSystem) GetLink(ctx context.Context, entry cloudfs.Entry, kind clo
 	if entry.PickCode == "" {
 		return cloudfs.LinkResult{}, fmt.Errorf("%w: entry has no pick_code", cloudfs.ErrProviderFailure)
 	}
-	if err := fs.waitLimit(ctx); err != nil {
-		return cloudfs.LinkResult{}, err
-	}
 	switch kind {
 	case "", cloudfs.LinkKindDownload:
 		var ticket elevengo.DownloadTicket
-		if err := fs.agent.DownloadCreateTicket(entry.PickCode, &ticket); err != nil {
-			return cloudfs.LinkResult{}, mapError(err)
+		if err := fs.runThrottled(ctx, "fs.link", func() error {
+			return fs.agent.DownloadCreateTicket(entry.PickCode, &ticket)
+		}); err != nil {
+			return cloudfs.LinkResult{}, err
 		}
 		return cloudfs.LinkResult{
 			Kind:           cloudfs.LinkKindDownload,
@@ -182,8 +182,10 @@ func (fs *FileSystem) GetLink(ctx context.Context, entry cloudfs.Entry, kind clo
 		}, nil
 	case cloudfs.LinkKindVideo:
 		var ticket elevengo.VideoTicket
-		if err := fs.agent.VideoCreateTicket(entry.PickCode, &ticket); err != nil {
-			return cloudfs.LinkResult{}, mapError(err)
+		if err := fs.runThrottled(ctx, "fs.link", func() error {
+			return fs.agent.VideoCreateTicket(entry.PickCode, &ticket)
+		}); err != nil {
+			return cloudfs.LinkResult{}, err
 		}
 		return cloudfs.LinkResult{
 			Kind:           cloudfs.LinkKindVideo,
@@ -197,9 +199,13 @@ func (fs *FileSystem) GetLink(ctx context.Context, entry cloudfs.Entry, kind clo
 			Height:         ticket.Height,
 		}, nil
 	case cloudfs.LinkKindImage:
-		imgURL, err := fs.agent.ImageGetUrl(entry.PickCode)
-		if err != nil {
-			return cloudfs.LinkResult{}, mapError(err)
+		var imgURL string
+		if err := fs.runThrottled(ctx, "fs.link", func() error {
+			var callErr error
+			imgURL, callErr = fs.agent.ImageGetUrl(entry.PickCode)
+			return callErr
+		}); err != nil {
+			return cloudfs.LinkResult{}, err
 		}
 		return cloudfs.LinkResult{
 			Kind:           cloudfs.LinkKindImage,

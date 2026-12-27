@@ -114,6 +114,11 @@ func (s *Session) SearchMove(
 	if err != nil {
 		return nil, err
 	}
+	return s.ApplySearchMovePlan(ctx, plan)
+}
+
+// ApplySearchMovePlan executes a precomputed SearchMovePlan without re-searching.
+func (s *Session) ApplySearchMovePlan(ctx context.Context, plan SearchMovePlan) ([]Entry, error) {
 	if len(plan.Conflicts) > 0 {
 		return nil, &MoveConflictError{Conflicts: plan.Conflicts}
 	}

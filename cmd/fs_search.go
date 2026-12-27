@@ -60,6 +60,9 @@ var fsSearchCmd = &cobra.Command{
 		if fsSearchExt != "" && fileType > 0 {
 			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--type and --ext are mutually exclusive", nil)
 		}
+		if fsSearchLimit < 0 {
+			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--limit must be >= 0", nil)
+		}
 
 		ctx := context.Background()
 		session, err := initFsSession(ctx, cmd)

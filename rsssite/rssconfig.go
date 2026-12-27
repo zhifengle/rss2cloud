@@ -83,7 +83,7 @@ func GetRssConfigByURLWithError(url string) (*RssConfig, error) {
 		}, nil
 	}
 	for _, cfg := range configs {
-		if isSameRSSURL(cfg.Url, url) {
+		if IsSameRSSURL(cfg.Url, url) {
 			c := cfg
 			return &c, nil
 		}
@@ -101,7 +101,9 @@ func GetRssConfigByURL(url string) *RssConfig {
 	return cfg
 }
 
-func isSameRSSURL(left string, right string) bool {
+// IsSameRSSURL reports whether two RSS URLs point to the same feed after
+// normalization.
+func IsSameRSSURL(left string, right string) bool {
 	if left == right {
 		return true
 	}

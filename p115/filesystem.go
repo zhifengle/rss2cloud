@@ -77,6 +77,33 @@ func (fs *FileSystem) waitLimit(ctx context.Context) error {
 	return fs.limiter.Wait(ctx)
 }
 
+// runThrottled applies the operation limiter and retries transient rate-limit
+// errors with in-process backoff before mapping the result to a cloudfs error.
+func (fs *FileSystem) runThrottled(ctx context.Context, bucket string, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := fs.waitLimit(ctx); err != nil {
+		return err
+	}
+	err := defaultThrottle.DoWithRetryPolicy(ctx, bucket, defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, true, nil, fn)
+	return mapError(err)
+}
+
+// runThrottledMutation applies the operation limiter and retries explicit
+// rate-limit errors, but does not auto-retry WAF_TIMEOUT errors where
+// server-side mutation state may be ambiguous.
+func (fs *FileSystem) runThrottledMutation(ctx context.Context, bucket string, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := fs.waitLimit(ctx); err != nil {
+		return err
+	}
+	err := defaultThrottle.DoWithRetryPolicy(ctx, bucket, defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, false, nil, fn)
+	return mapError(err)
+}
+
 func (fs *FileSystem) Provider() string {
 	return "115"
 }
@@ -96,31 +123,34 @@ func (fs *FileSystem) Stat(ctx context.Context, entryID string) (cloudfs.Entry, 
 	if entryID == "" || entryID == fs.rootID {
 		return fs.Root(ctx)
 	}
-	if err := fs.waitLimit(ctx); err != nil {
-		return cloudfs.Entry{}, err
-	}
 	file := &elevengo.File{}
-	if err := fs.agent.FileGet(entryID, file); err != nil {
-		return cloudfs.Entry{}, mapError(err)
+	if err := fs.runThrottled(ctx, "fs.stat", func() error {
+		return fs.agent.FileGet(entryID, file)
+	}); err != nil {
+		return cloudfs.Entry{}, err
 	}
 	return entryFromFile(file), nil
 }
 
 func (fs *FileSystem) List(ctx context.Context, dirID string) ([]cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return nil, err
-	}
 	if dirID == "" {
 		dirID = fs.rootID
 	}
-	it, err := fs.agent.FileIterate(dirID)
+	var items []cloudfs.Entry
+	err := fs.runThrottled(ctx, "fs.list", func() error {
+		it, callErr := fs.agent.FileIterate(dirID)
+		if callErr != nil {
+			return callErr
+		}
+		// pageSize is reserved; elevengo does not expose per-call limit control.
+		items = make([]cloudfs.Entry, 0, it.Count())
+		for _, file := range it.Items() {
+			items = append(items, entryFromFile(file))
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, mapError(err)
-	}
-	// pageSize is reserved; elevengo does not expose per-call limit control.
-	items := make([]cloudfs.Entry, 0, it.Count())
-	for _, file := range it.Items() {
-		items = append(items, entryFromFile(file))
+		return nil, err
 	}
 	return items, nil
 }
@@ -148,25 +178,25 @@ func (fs *FileSystem) Lookup(ctx context.Context, parentID, name string) (cloudf
 }
 
 func (fs *FileSystem) Mkdir(ctx context.Context, parentID, name string) (cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return cloudfs.Entry{}, err
-	}
 	if parentID == "" {
 		parentID = fs.rootID
 	}
-	dirID, err := fs.agent.DirMake(parentID, name)
-	if err != nil {
-		return cloudfs.Entry{}, mapError(err)
+	var dirID string
+	if err := fs.runThrottledMutation(ctx, "fs.mkdir", func() error {
+		var callErr error
+		dirID, callErr = fs.agent.DirMake(parentID, name)
+		return callErr
+	}); err != nil {
+		return cloudfs.Entry{}, err
 	}
 	return fs.Stat(ctx, dirID)
 }
 
 func (fs *FileSystem) Rename(ctx context.Context, entryID, newName string) (cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
+	if err := fs.runThrottledMutation(ctx, "fs.rename", func() error {
+		return fs.agent.FileRename(entryID, newName)
+	}); err != nil {
 		return cloudfs.Entry{}, err
-	}
-	if err := fs.agent.FileRename(entryID, newName); err != nil {
-		return cloudfs.Entry{}, mapError(err)
 	}
 	return fs.Stat(ctx, entryID)
 }
@@ -175,55 +205,39 @@ func (fs *FileSystem) BatchRename(ctx context.Context, nameMap map[string]string
 	if len(nameMap) == 0 {
 		return nil
 	}
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
-	if err := fs.agent.FileBatchRename(nameMap); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.batch_rename", func() error {
+		return fs.agent.FileBatchRename(nameMap)
+	})
 }
 
 func (fs *FileSystem) Move(ctx context.Context, targetDirID, entryID string) (cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return cloudfs.Entry{}, err
-	}
 	if targetDirID == "" {
 		targetDirID = fs.rootID
 	}
-	if err := fs.agent.FileMove(targetDirID, []string{entryID}); err != nil {
-		return cloudfs.Entry{}, mapError(err)
+	if err := fs.runThrottledMutation(ctx, "fs.move", func() error {
+		return fs.agent.FileMove(targetDirID, []string{entryID})
+	}); err != nil {
+		return cloudfs.Entry{}, err
 	}
 	return fs.Stat(ctx, entryID)
 }
 
 func (fs *FileSystem) Copy(ctx context.Context, targetDirID, entryID string) error {
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
 	if targetDirID == "" {
 		targetDirID = fs.rootID
 	}
-	if err := fs.agent.FileCopy(targetDirID, []string{entryID}); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.copy", func() error {
+		return fs.agent.FileCopy(targetDirID, []string{entryID})
+	})
 }
 
 func (fs *FileSystem) Delete(ctx context.Context, entryID string) error {
-	if err := fs.waitLimit(ctx); err != nil {
-		return err
-	}
-	if err := fs.agent.FileDelete([]string{entryID}); err != nil {
-		return mapError(err)
-	}
-	return nil
+	return fs.runThrottledMutation(ctx, "fs.delete", func() error {
+		return fs.agent.FileDelete([]string{entryID})
+	})
 }
 
 func (fs *FileSystem) Search(ctx context.Context, dirID, keyword string, opts cloudfs.SearchOptions) ([]cloudfs.Entry, error) {
-	if err := fs.waitLimit(ctx); err != nil {
-		return nil, err
-	}
 	var listOpt *option.FileListOptions
 	if opts.ExtName != "" {
 		listOpt = option.FileList().OnlyExtension(strings.TrimPrefix(opts.ExtName, "."))
@@ -249,26 +263,32 @@ func (fs *FileSystem) Search(ctx context.Context, dirID, keyword string, opts cl
 		}
 	}
 
-	var (
-		it  elevengo.Iterator[elevengo.File]
-		err error
-	)
-	if listOpt != nil {
-		it, err = fs.agent.FileSearch(dirID, keyword, listOpt)
-	} else {
-		it, err = fs.agent.FileSearch(dirID, keyword)
-	}
-	if err != nil {
-		return nil, mapError(err)
-	}
-
-	items := make([]cloudfs.Entry, 0, it.Count())
-	for _, file := range it.Items() {
-		entry := entryFromFile(file)
-		if entry.IsDir() && !opts.IncludeDirectories {
-			continue
+	var items []cloudfs.Entry
+	err := fs.runThrottled(ctx, "fs.search", func() error {
+		var (
+			it      elevengo.Iterator[elevengo.File]
+			callErr error
+		)
+		if listOpt != nil {
+			it, callErr = fs.agent.FileSearch(dirID, keyword, listOpt)
+		} else {
+			it, callErr = fs.agent.FileSearch(dirID, keyword)
 		}
-		items = append(items, entry)
+		if callErr != nil {
+			return callErr
+		}
+		items = make([]cloudfs.Entry, 0, it.Count())
+		for _, file := range it.Items() {
+			entry := entryFromFile(file)
+			if entry.IsDir() && !opts.IncludeDirectories {
+				continue
+			}
+			items = append(items, entry)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return items, nil
 }
