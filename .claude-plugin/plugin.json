@@ -1,0 +1,19 @@
+{
+  "name": "rss2cloud",
+  "description": "Operate 115 cloud storage, RSS/magnet offline downloads, batch rename, uploads, labels, stars, and download/play tickets via the rss2cloud CLI with unified JSON envelopes and structured exit codes.",
+  "author": {
+    "name": "zhifengle",
+    "url": "https://github.com/zhifengle"
+  },
+  "homepage": "https://github.com/zhifengle/rss2cloud",
+  "repository": "https://github.com/zhifengle/rss2cloud",
+  "license": "MIT",
+  "keywords": [
+    "115",
+    "rss",
+    "offline-download",
+    "cloud-storage",
+    "cli",
+    "agent-skill"
+  ]
+}
