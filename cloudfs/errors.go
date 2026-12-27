@@ -17,6 +17,8 @@ var (
 	ErrSessionKicked        = errors.New("cloudfs: session kicked")
 	ErrSecurityVerification = errors.New("cloudfs: security verification required")
 	ErrMoveConflict         = errors.New("cloudfs: move conflict")
+	ErrUploadNothing        = errors.New("cloudfs: upload nothing")
+	ErrUploadTooLarge       = errors.New("cloudfs: upload too large")
 )
 
 // PartialError wraps an error from a serial batch operation that already

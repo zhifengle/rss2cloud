@@ -288,7 +288,9 @@ func mapError(err error) error {
 		errors.Is(norm, cloudfs.ErrNotFound),
 		errors.Is(norm, cloudfs.ErrAlreadyExists),
 		errors.Is(norm, cloudfs.ErrNotDirectory),
-		errors.Is(norm, cloudfs.ErrInvalidName):
+		errors.Is(norm, cloudfs.ErrInvalidName),
+		errors.Is(norm, cloudfs.ErrUploadNothing),
+		errors.Is(norm, cloudfs.ErrUploadTooLarge):
 		return norm
 	}
 	return cloudfs.ErrProviderFailure

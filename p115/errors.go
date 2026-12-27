@@ -87,6 +87,10 @@ func NormalizeError(err error) error {
 		return fmt.Errorf("%w: %v", cloudfs.ErrNotDirectory, err)
 	case errors.Is(err, llErrors.ErrInvalidParameters):
 		return fmt.Errorf("%w: %v", cloudfs.ErrInvalidName, err)
+	case errors.Is(err, llErrors.ErrUploadNothing):
+		return fmt.Errorf("%w: %v", cloudfs.ErrUploadNothing, err)
+	case errors.Is(err, llErrors.ErrUploadTooLarge):
+		return fmt.Errorf("%w: %v", cloudfs.ErrUploadTooLarge, err)
 	}
 
 	var apiErr *llErrors.ApiError

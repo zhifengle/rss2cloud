@@ -371,6 +371,20 @@ func classifyError(err error) *cliError {
 			Message:  err.Error(),
 			Err:      err,
 		})
+	case errors.Is(err, cloudfs.ErrUploadNothing):
+		return attachPartial(&cliError{
+			ExitCode: ExitInvalidArgs,
+			Code:     "UPLOAD_EMPTY",
+			Message:  err.Error(),
+			Err:      err,
+		})
+	case errors.Is(err, cloudfs.ErrUploadTooLarge):
+		return attachPartial(&cliError{
+			ExitCode: ExitInvalidArgs,
+			Code:     "UPLOAD_TOO_LARGE",
+			Message:  err.Error(),
+			Err:      err,
+		})
 	case errors.Is(err, rsssite.ErrInvalidFilterRule):
 		return attachPartial(&cliError{
 			ExitCode: ExitInvalidArgs,
