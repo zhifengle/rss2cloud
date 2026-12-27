@@ -19,7 +19,9 @@ type FileSystemOption struct {
 	// Note: elevengo does not expose per-call page size control; this field is
 	// reserved for future use or a lower-level workaround.
 	PageSize int
-	// OperationLimiter is an optional rate limiter applied at the operation layer.
+	// OperationLimiter is an optional rate limiter applied inside FileSystem
+	// so optional capability interfaces (Searcher, BatchRenamer, etc.) are
+	// never masked by an outer decorator wrapper.
 	OperationLimiter cloudfs.Limiter
 }
 
@@ -57,22 +59,32 @@ func (ag *Agent) FileSystem() cloudfs.Driver {
 }
 
 // FileSystemWithOption returns a cloudfs.Driver configured with the given options.
+// Rate limiting runs inside FileSystem itself so optional interfaces stay intact.
 func (ag *Agent) FileSystemWithOption(opt FileSystemOption) cloudfs.Driver {
 	if ag == nil || ag.Agent == nil {
 		return nil
 	}
-	fs := NewFileSystemWithOption(ag.Agent, opt)
-	if fs.limiter != nil {
-		return cloudfs.NewRateLimitedDriver(fs, fs.limiter)
+	return NewFileSystemWithOption(ag.Agent, opt)
+}
+
+func (fs *FileSystem) waitLimit(ctx context.Context) error {
+	if fs == nil || fs.limiter == nil {
+		return nil
 	}
-	return fs
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return fs.limiter.Wait(ctx)
 }
 
 func (fs *FileSystem) Provider() string {
 	return "115"
 }
 
-func (fs *FileSystem) Root(_ context.Context) (cloudfs.Entry, error) {
+func (fs *FileSystem) Root(ctx context.Context) (cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return cloudfs.Entry{}, err
+	}
 	return cloudfs.Entry{
 		ID:   fs.rootID,
 		Name: "/",
@@ -84,6 +96,9 @@ func (fs *FileSystem) Stat(ctx context.Context, entryID string) (cloudfs.Entry, 
 	if entryID == "" || entryID == fs.rootID {
 		return fs.Root(ctx)
 	}
+	if err := fs.waitLimit(ctx); err != nil {
+		return cloudfs.Entry{}, err
+	}
 	file := &elevengo.File{}
 	if err := fs.agent.FileGet(entryID, file); err != nil {
 		return cloudfs.Entry{}, mapError(err)
@@ -92,6 +107,9 @@ func (fs *FileSystem) Stat(ctx context.Context, entryID string) (cloudfs.Entry, 
 }
 
 func (fs *FileSystem) List(ctx context.Context, dirID string) ([]cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return nil, err
+	}
 	if dirID == "" {
 		dirID = fs.rootID
 	}
@@ -130,6 +148,9 @@ func (fs *FileSystem) Lookup(ctx context.Context, parentID, name string) (cloudf
 }
 
 func (fs *FileSystem) Mkdir(ctx context.Context, parentID, name string) (cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return cloudfs.Entry{}, err
+	}
 	if parentID == "" {
 		parentID = fs.rootID
 	}
@@ -141,13 +162,32 @@ func (fs *FileSystem) Mkdir(ctx context.Context, parentID, name string) (cloudfs
 }
 
 func (fs *FileSystem) Rename(ctx context.Context, entryID, newName string) (cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return cloudfs.Entry{}, err
+	}
 	if err := fs.agent.FileRename(entryID, newName); err != nil {
 		return cloudfs.Entry{}, mapError(err)
 	}
 	return fs.Stat(ctx, entryID)
 }
 
+func (fs *FileSystem) BatchRename(ctx context.Context, nameMap map[string]string) error {
+	if len(nameMap) == 0 {
+		return nil
+	}
+	if err := fs.waitLimit(ctx); err != nil {
+		return err
+	}
+	if err := fs.agent.FileBatchRename(nameMap); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 func (fs *FileSystem) Move(ctx context.Context, targetDirID, entryID string) (cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return cloudfs.Entry{}, err
+	}
 	if targetDirID == "" {
 		targetDirID = fs.rootID
 	}
@@ -157,7 +197,10 @@ func (fs *FileSystem) Move(ctx context.Context, targetDirID, entryID string) (cl
 	return fs.Stat(ctx, entryID)
 }
 
-func (fs *FileSystem) Copy(_ context.Context, targetDirID, entryID string) error {
+func (fs *FileSystem) Copy(ctx context.Context, targetDirID, entryID string) error {
+	if err := fs.waitLimit(ctx); err != nil {
+		return err
+	}
 	if targetDirID == "" {
 		targetDirID = fs.rootID
 	}
@@ -167,14 +210,20 @@ func (fs *FileSystem) Copy(_ context.Context, targetDirID, entryID string) error
 	return nil
 }
 
-func (fs *FileSystem) Delete(_ context.Context, entryID string) error {
+func (fs *FileSystem) Delete(ctx context.Context, entryID string) error {
+	if err := fs.waitLimit(ctx); err != nil {
+		return err
+	}
 	if err := fs.agent.FileDelete([]string{entryID}); err != nil {
 		return mapError(err)
 	}
 	return nil
 }
 
-func (fs *FileSystem) Search(_ context.Context, dirID, keyword string, opts cloudfs.SearchOptions) ([]cloudfs.Entry, error) {
+func (fs *FileSystem) Search(ctx context.Context, dirID, keyword string, opts cloudfs.SearchOptions) ([]cloudfs.Entry, error) {
+	if err := fs.waitLimit(ctx); err != nil {
+		return nil, err
+	}
 	var listOpt *option.FileListOptions
 	if opts.ExtName != "" {
 		listOpt = option.FileList().OnlyExtension(strings.TrimPrefix(opts.ExtName, "."))

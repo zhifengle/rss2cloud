@@ -281,6 +281,18 @@ func classifyError(err error) *cliError {
 		})
 	}
 
+	var conflictErr *cloudfs.MoveConflictError
+	if errors.As(err, &conflictErr) {
+		return attachPartial(&cliError{
+			ExitCode: ExitConflict,
+			Code:     "MOVE_CONFLICT",
+			Message:  conflictErr.Error(),
+			Details: map[string]any{
+				"conflicts": conflictErr.Conflicts,
+			},
+			Err: err,
+		})
+	}
 	switch {
 	case errors.Is(err, errNonInteractiveShell):
 		return attachPartial(&cliError{

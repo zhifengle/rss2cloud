@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	fsSearchMvType int
-	fsSearchMvExt  string
+	fsSearchMvType   string
+	fsSearchMvExt    string
+	fsSearchMvDryRun bool
 )
 
 var fsSearchMvCmd = &cobra.Command{
@@ -24,10 +25,11 @@ var fsSearchMvCmd = &cobra.Command{
 		if keyword == "" {
 			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "keyword must not be empty", nil)
 		}
-		if fsSearchMvType < 0 || fsSearchMvType > 7 {
-			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --type %d: must be 0-7", fsSearchMvType), nil)
+		fileType, _, err := parseFileTypeFlag(fsSearchMvType)
+		if err != nil {
+			return err
 		}
-		if fsSearchMvExt != "" && fsSearchMvType > 0 {
+		if fsSearchMvExt != "" && fileType > 0 {
 			return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--type and --ext are mutually exclusive", nil)
 		}
 
@@ -39,11 +41,37 @@ var fsSearchMvCmd = &cobra.Command{
 
 		searchRoot := args[0]
 		targetDir := args[2]
-
-		entries, err := session.SearchMove(ctx, searchRoot, keyword, targetDir, cloudfs.SearchOptions{
-			FileType: fsSearchMvType,
+		opts := cloudfs.SearchOptions{
+			FileType: fileType,
 			ExtName:  fsSearchMvExt,
-		})
+		}
+
+		plan, err := session.PlanSearchMove(ctx, searchRoot, keyword, targetDir, opts)
+		if err != nil {
+			return err
+		}
+
+		if fsSearchMvDryRun {
+			if globalJSON {
+				writeJSONSuccess(cmd, map[string]any{
+					"dry_run":   true,
+					"root":      searchRoot,
+					"keyword":   keyword,
+					"target":    targetDir,
+					"matched":   toEntriesJSON(plan.Matched),
+					"planned":   toEntriesJSON(plan.Planned),
+					"moved":     []entryJSON{},
+					"skipped":   toEntriesJSON(plan.Skipped),
+					"conflicts": plan.Conflicts,
+				})
+				return nil
+			}
+			fmt.Fprintf(outWriter(), "search-mv plan: %d matched, %d planned, %d skipped, %d conflict(s)\n",
+				len(plan.Matched), len(plan.Planned), len(plan.Skipped), len(plan.Conflicts))
+			return nil
+		}
+
+		entries, err := session.SearchMove(ctx, searchRoot, keyword, targetDir, opts)
 		if err != nil {
 			return err
 		}
@@ -51,11 +79,15 @@ var fsSearchMvCmd = &cobra.Command{
 		if globalJSON {
 			items := toEntriesJSON(entries)
 			writeJSONSuccess(cmd, map[string]any{
-				"root":    searchRoot,
-				"keyword": keyword,
-				"target":  targetDir,
-				"count":   len(items),
-				"moved":   items,
+				"dry_run":   false,
+				"root":      searchRoot,
+				"keyword":   keyword,
+				"target":    targetDir,
+				"count":     len(items),
+				"matched":   toEntriesJSON(plan.Matched),
+				"moved":     items,
+				"skipped":   toEntriesJSON(plan.Skipped),
+				"conflicts": []cloudfs.MoveConflict{},
 			})
 			return nil
 		}
@@ -71,6 +103,7 @@ var fsSearchMvCmd = &cobra.Command{
 }
 
 func init() {
-	fsSearchMvCmd.Flags().IntVar(&fsSearchMvType, "type", 0, "file type filter: 0 all, 1 document, 2 image, 3 audio, 4 video, 5 archive, 6 software, 7 book")
+	fsSearchMvCmd.Flags().StringVar(&fsSearchMvType, "type", "all", "file type: all|doc|image|audio|video|archive|app|book or 0-7")
 	fsSearchMvCmd.Flags().StringVar(&fsSearchMvExt, "ext", "", "file extension filter (mutually exclusive with --type)")
+	fsSearchMvCmd.Flags().BoolVar(&fsSearchMvDryRun, "dry-run", false, "plan moves and detect conflicts without applying them")
 }

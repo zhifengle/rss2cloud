@@ -2,6 +2,15 @@ package cloudfs
 
 import "context"
 
+// SearchMovePlan holds matched, planned, skipped, and conflicting items for SearchMove.
+type SearchMovePlan struct {
+	Target    Entry
+	Matched   []Entry
+	Planned   []Entry
+	Skipped   []Entry
+	Conflicts []MoveConflict
+}
+
 // Search resolves searchRoot as a directory and returns provider search results.
 func (s *Session) Search(ctx context.Context, searchRoot, keyword string, opts SearchOptions) ([]Entry, error) {
 	root, err := s.resolveTargetDir(ctx, searchRoot)
@@ -16,6 +25,84 @@ func (s *Session) Search(ctx context.Context, searchRoot, keyword string, opts S
 	return searcher.Search(ctx, root.ID, keyword, opts)
 }
 
+// PlanSearchMove searches files under searchRoot and pre-checks targetDir conflicts
+// without mutating remote state.
+func (s *Session) PlanSearchMove(
+	ctx context.Context,
+	searchRoot, keyword, targetDir string,
+	opts SearchOptions,
+) (SearchMovePlan, error) {
+	target, err := s.resolveTargetDir(ctx, targetDir)
+	if err != nil {
+		return SearchMovePlan{}, err
+	}
+
+	matches, err := s.Search(ctx, searchRoot, keyword, opts)
+	if err != nil {
+		return SearchMovePlan{}, err
+	}
+
+	plan := SearchMovePlan{
+		Target:  target,
+		Matched: matches,
+	}
+
+	seenIDs := make(map[string]struct{}, len(matches))
+	candidates := make([]Entry, 0, len(matches))
+	for _, match := range matches {
+		if match.IsDir() || match.ParentID == target.ID {
+			plan.Skipped = append(plan.Skipped, match)
+			continue
+		}
+		if _, ok := seenIDs[match.ID]; ok {
+			plan.Skipped = append(plan.Skipped, match)
+			continue
+		}
+		seenIDs[match.ID] = struct{}{}
+		candidates = append(candidates, match)
+	}
+
+	if len(candidates) == 0 {
+		return plan, nil
+	}
+
+	targetEntries, err := s.driver.List(ctx, target.ID)
+	if err != nil {
+		return SearchMovePlan{}, err
+	}
+	existingByName := make(map[string]Entry, len(targetEntries))
+	for _, entry := range targetEntries {
+		existingByName[entry.Name] = entry
+	}
+	seenByName := make(map[string]Entry, len(candidates))
+
+	for _, entry := range candidates {
+		if existing, ok := existingByName[entry.Name]; ok {
+			existingCopy := existing
+			plan.Conflicts = append(plan.Conflicts, MoveConflict{
+				Source:       entry,
+				Existing:     &existingCopy,
+				ConflictKind: classifyConflict(entry, existing),
+				Reason:       "target already contains an entry with the same name",
+			})
+			continue
+		}
+		if prev, ok := seenByName[entry.Name]; ok {
+			prevCopy := prev
+			plan.Conflicts = append(plan.Conflicts, MoveConflict{
+				Source:       entry,
+				Existing:     &prevCopy,
+				ConflictKind: classifyConflict(entry, prev),
+				Reason:       "duplicate basename among matched files",
+			})
+			continue
+		}
+		seenByName[entry.Name] = entry
+		plan.Planned = append(plan.Planned, entry)
+	}
+	return plan, nil
+}
+
 // SearchMove searches files under searchRoot and moves matched files into targetDir.
 // It pre-checks basename conflicts in targetDir before applying moves.
 func (s *Session) SearchMove(
@@ -23,58 +110,27 @@ func (s *Session) SearchMove(
 	searchRoot, keyword, targetDir string,
 	opts SearchOptions,
 ) ([]Entry, error) {
-	target, err := s.resolveTargetDir(ctx, targetDir)
+	plan, err := s.PlanSearchMove(ctx, searchRoot, keyword, targetDir, opts)
 	if err != nil {
 		return nil, err
 	}
-
-	matches, err := s.Search(ctx, searchRoot, keyword, opts)
-	if err != nil {
-		return nil, err
+	if len(plan.Conflicts) > 0 {
+		return nil, &MoveConflictError{Conflicts: plan.Conflicts}
 	}
-
-	planned := make([]Entry, 0, len(matches))
-	seenIDs := make(map[string]struct{}, len(matches))
-	for _, match := range matches {
-		if match.IsDir() {
-			continue
-		}
-		if match.ParentID == target.ID {
-			continue
-		}
-		if _, ok := seenIDs[match.ID]; ok {
-			continue
-		}
-		seenIDs[match.ID] = struct{}{}
-		planned = append(planned, match)
-	}
-
-	if len(planned) == 0 {
+	if len(plan.Planned) == 0 {
 		return nil, nil
 	}
 
-	targetEntries, err := s.driver.List(ctx, target.ID)
-	if err != nil {
-		return nil, err
-	}
-	reservedNames := make(map[string]struct{}, len(targetEntries)+len(planned))
-	for _, entry := range targetEntries {
-		reservedNames[entry.Name] = struct{}{}
-	}
-	for _, entry := range planned {
-		if _, ok := reservedNames[entry.Name]; ok {
-			return nil, ErrAlreadyExists
-		}
-		reservedNames[entry.Name] = struct{}{}
-	}
-
-	results := make([]Entry, 0, len(planned))
+	results := make([]Entry, 0, len(plan.Planned))
 	affectedDirIDs := map[string]struct{}{
-		target.ID: {},
+		plan.Target.ID: {},
 	}
-	for _, entry := range planned {
-		moved, err := s.driver.Move(ctx, target.ID, entry.ID)
+	for _, entry := range plan.Planned {
+		moved, err := s.driver.Move(ctx, plan.Target.ID, entry.ID)
 		if err != nil {
+			if len(results) > 0 {
+				return results, &PartialError{Err: err, FailedAt: entry.Name, Applied: results}
+			}
 			return results, err
 		}
 		affectedDirIDs[entry.ParentID] = struct{}{}

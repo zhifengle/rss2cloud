@@ -45,9 +45,14 @@ func validateTaskStatus(status string) error {
 }
 
 var (
-	taskLimit    int
-	taskStatus   string
-	taskFullName bool
+	taskLimit           int
+	taskStatus          string
+	taskFullName        bool
+	taskDeleteFiles     bool
+	taskDeleteYes       bool
+	taskClearType       string
+	taskClearDryRun     bool
+	taskClearYes        bool
 )
 
 const taskNameWidth = 48
@@ -66,40 +71,146 @@ var compactTaskNameTags = map[string]bool{
 	"10bit": true, "8bit": true,
 }
 
+func runTaskList(cmd *cobra.Command) error {
+	if err := validateTaskStatus(taskStatus); err != nil {
+		return err
+	}
+	if _, err := initAgent(cmd); err != nil {
+		return err
+	}
+	tasks, total, truncated, err := pAgent.ListOfflineTasksWithMeta(taskLimit, func(t *elevengo.OfflineTask) bool {
+		return offlineTaskMatchesStatus(t, taskStatus)
+	})
+	if err != nil {
+		return err
+	}
+	if globalJSON {
+		items := make([]taskItemJSON, len(tasks))
+		for i := range tasks {
+			items[i] = toTaskItemJSON(tasks[i])
+		}
+		writeJSONSuccess(cmd, map[string]any{
+			"count":     len(items),
+			"total":     total,
+			"truncated": truncated,
+			"items":     items,
+		})
+		return nil
+	}
+	if len(tasks) == 0 {
+		fmt.Fprintln(outWriter(), "no offline tasks")
+		return nil
+	}
+	printOfflineTasks(outWriter(), tasks, taskFullName)
+	return nil
+}
+
+func parseTaskClearType(raw string) (flag int, destructive bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "done":
+		return 0, false, nil
+	case "all":
+		return 1, false, nil
+	case "failed":
+		return 2, false, nil
+	case "running":
+		return 3, false, nil
+	case "done-and-delete":
+		return 4, true, nil
+	case "all-and-delete":
+		return 5, true, nil
+	default:
+		return 0, false, newCLIError(ExitInvalidArgs, "INVALID_ARGS",
+			fmt.Sprintf("invalid --type %q: must be one of done|all|failed|running|done-and-delete|all-and-delete", raw), nil)
+	}
+}
+
 var taskCmd = &cobra.Command{
 	Use:   "task",
+	Short: "Manage live offline download tasks from 115",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runTaskList(cmd)
+	},
+}
+
+var taskListCmd = &cobra.Command{
+	Use:   "list",
 	Short: "List live offline download tasks from 115",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runTaskList(cmd)
+	},
+}
+
+var taskDeleteCmd = &cobra.Command{
+	Use:   "delete <hash...>",
+	Short: "Delete offline tasks by info hash",
+	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateTaskStatus(taskStatus); err != nil {
-			return err
+		if taskDeleteFiles && !taskDeleteYes && isNonInteractive(cmd) {
+			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", "--delete-files requires --yes in non-interactive mode", nil)
 		}
 		if _, err := initAgent(cmd); err != nil {
 			return err
 		}
-		tasks, total, truncated, err := pAgent.ListOfflineTasksWithMeta(taskLimit, func(t *elevengo.OfflineTask) bool {
-			return offlineTaskMatchesStatus(t, taskStatus)
-		})
+		if err := pAgent.OfflineDelete(args, taskDeleteFiles); err != nil {
+			return err
+		}
+		data := map[string]any{
+			"deleted_hashes": args,
+			"count":          len(args),
+			"delete_files":   taskDeleteFiles,
+		}
+		if globalJSON {
+			writeJSONSuccess(cmd, data)
+			return nil
+		}
+		fmt.Fprintf(outWriter(), "deleted %d offline task(s)\n", len(args))
+		return nil
+	},
+}
+
+var taskClearCmd = &cobra.Command{
+	Use:   "clear",
+	Short: "Clear offline tasks by named type",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		flag, destructive, err := parseTaskClearType(taskClearType)
 		if err != nil {
 			return err
 		}
-		if globalJSON {
-			items := make([]taskItemJSON, len(tasks))
-			for i := range tasks {
-				items[i] = toTaskItemJSON(tasks[i])
+		if destructive && !taskClearYes && !taskClearDryRun && isNonInteractive(cmd) {
+			return newCLIError(ExitInvalidArgs, "CONFIRMATION_REQUIRED", fmt.Sprintf("task clear --type %s requires --yes in non-interactive mode", taskClearType), nil)
+		}
+		if taskClearDryRun {
+			data := map[string]any{
+				"dry_run":     true,
+				"type":        strings.ToLower(strings.TrimSpace(taskClearType)),
+				"destructive": destructive,
 			}
-			writeJSONSuccess(cmd, map[string]any{
-				"count":     len(items),
-				"total":     total,
-				"truncated": truncated,
-				"items":     items,
-			})
+			if globalJSON {
+				writeJSONSuccess(cmd, data)
+			} else {
+				fmt.Fprintf(outWriter(), "dry-run: would clear offline tasks type=%s (destructive=%v)\n", data["type"], destructive)
+			}
 			return nil
 		}
-		if len(tasks) == 0 {
-			fmt.Fprintln(outWriter(), "no offline tasks")
+		if _, err := initAgent(cmd); err != nil {
+			return err
+		}
+		if err := pAgent.OfflineClear(flag); err != nil {
+			return err
+		}
+		data := map[string]any{
+			"dry_run":     false,
+			"type":        strings.ToLower(strings.TrimSpace(taskClearType)),
+			"destructive": destructive,
+		}
+		if globalJSON {
+			writeJSONSuccess(cmd, data)
 			return nil
 		}
-		printOfflineTasks(outWriter(), tasks, taskFullName)
+		fmt.Fprintf(outWriter(), "cleared offline tasks type=%s\n", data["type"])
 		return nil
 	},
 }
@@ -108,6 +219,19 @@ func init() {
 	taskCmd.Flags().IntVarP(&taskLimit, "limit", "n", 50, "number of tasks")
 	taskCmd.Flags().StringVarP(&taskStatus, "status", "s", "all", "filter: all|done|failed|running")
 	taskCmd.Flags().BoolVar(&taskFullName, "full-name", false, "show the original task name without tag removal or truncation")
+
+	taskListCmd.Flags().IntVarP(&taskLimit, "limit", "n", 50, "number of tasks")
+	taskListCmd.Flags().StringVarP(&taskStatus, "status", "s", "all", "filter: all|done|failed|running")
+	taskListCmd.Flags().BoolVar(&taskFullName, "full-name", false, "show the original task name without tag removal or truncation")
+
+	taskDeleteCmd.Flags().BoolVar(&taskDeleteFiles, "delete-files", false, "also delete downloaded cloud files")
+	taskDeleteCmd.Flags().BoolVar(&taskDeleteYes, "yes", false, "confirm destructive deletion in non-interactive mode")
+
+	taskClearCmd.Flags().StringVar(&taskClearType, "type", "", "clear type: done|all|failed|running|done-and-delete|all-and-delete")
+	taskClearCmd.Flags().BoolVar(&taskClearDryRun, "dry-run", false, "preview without clearing tasks")
+	taskClearCmd.Flags().BoolVar(&taskClearYes, "yes", false, "confirm destructive *-and-delete clear in non-interactive mode")
+
+	taskCmd.AddCommand(taskListCmd, taskDeleteCmd, taskClearCmd)
 	rootCmd.AddCommand(taskCmd)
 }
 

@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/zhifengle/rss2cloud/cloudfs"
 	"github.com/zhifengle/rss2cloud/config"
 	"github.com/zhifengle/rss2cloud/p115"
 	"github.com/zhifengle/rss2cloud/request"
@@ -88,31 +91,90 @@ var (
 		},
 	}
 	// magnet link
-	linkUrl   string
-	cid       string
-	savepath  string
-	textFile  string
-	magnetCmd = &cobra.Command{
-		Use:   "magnet",
+	linkUrl       string
+	cid           string
+	magnetDir     string
+	savepath      string
+	textFile      string
+	magnetStdin   bool
+	magnetDryRun  bool
+	magnetCmd     = &cobra.Command{
+		Use:   "magnet [link...]",
 		Short: `Add magnet tasks to 115`,
-		RunE: func(cmd *cobra.Command, _args []string) error {
-			if _, err := initAgent(cmd); err != nil {
-				return err
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cid != "" && magnetDir != "" {
+				return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "--cid and --dir are mutually exclusive", nil)
 			}
-			magnets := []string{}
+			magnets := make([]string, 0, len(args))
+			for _, a := range args {
+				if t := strings.TrimSpace(a); t != "" {
+					magnets = append(magnets, t)
+				}
+			}
 			if textFile != "" {
-				var err error
-				magnets, err = rsssite.GetMagnetsFromText(textFile)
+				fromFile, err := rsssite.GetMagnetsFromText(textFile)
 				if err != nil {
 					return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
 				}
-			} else if linkUrl != "" {
-				magnets = append(magnets, linkUrl)
+				magnets = append(magnets, fromFile...)
+			}
+			if linkUrl != "" {
+				if t := strings.TrimSpace(linkUrl); t != "" {
+					magnets = append(magnets, t)
+				}
+			}
+			if magnetStdin {
+				scanner := bufio.NewScanner(inReader())
+				for scanner.Scan() {
+					if line := strings.TrimSpace(scanner.Text()); line != "" {
+						magnets = append(magnets, line)
+					}
+				}
+				if err := scanner.Err(); err != nil {
+					return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("read stdin: %v", err), err)
+				}
 			}
 			if len(magnets) == 0 {
 				return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "magnets is empty", nil)
 			}
-			res, err := pAgent.AddMagnetTaskWithResult(magnets, cid, savepath)
+
+			targetCID := cid
+			if magnetDir != "" {
+				ctx := cmd.Context()
+				session, err := initFsSession(ctx, cmd)
+				if err != nil {
+					return err
+				}
+				entry, _, err := session.Resolve(ctx, magnetDir)
+				if err != nil {
+					return err
+				}
+				if !entry.IsDir() {
+					return cloudfs.ErrNotDirectory
+				}
+				targetCID = entry.ID
+			}
+
+			if magnetDryRun {
+				data := map[string]any{
+					"dry_run":    true,
+					"requested":  len(magnets),
+					"links":      magnets,
+					"target_cid": targetCID,
+					"savepath":   savepath,
+				}
+				if globalJSON {
+					writeJSONSuccess(cmd, data)
+				} else {
+					fmt.Fprintf(outWriter(), "dry-run: %d magnet task(s) target_cid=%s savepath=%s\n", len(magnets), targetCID, savepath)
+				}
+				return nil
+			}
+
+			if _, err := initAgent(cmd); err != nil {
+				return err
+			}
+			res, err := pAgent.AddMagnetTaskWithResult(magnets, targetCID, savepath)
 			if err != nil {
 				return withPartialDetails(err, map[string]any{
 					"requested": res.Requested,
@@ -163,15 +225,18 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&rssJsonPath, "rss", "r", "", "rss json path")
 	rootCmd.PersistentFlags().BoolVarP(&qrLogin, "qrcode", "q", false, "login 115 by qrcode")
 	magnetCmd.Flags().StringVarP(&linkUrl, "link", "l", "", "magnet link")
-	magnetCmd.Flags().StringVar(&cid, "cid", "", "cid")
+	magnetCmd.Flags().StringVar(&cid, "cid", "", "cid (mutually exclusive with --dir)")
+	magnetCmd.Flags().StringVar(&magnetDir, "dir", "", "cloud target directory path (mutually exclusive with --cid)")
 	magnetCmd.Flags().StringVar(&savepath, "savepath", "", "save path")
 	magnetCmd.Flags().StringVar(&textFile, "text", "", "text file")
+	magnetCmd.Flags().BoolVar(&magnetStdin, "stdin", false, "read magnet links from stdin (one per line)")
+	magnetCmd.Flags().BoolVar(&magnetDryRun, "dry-run", false, "validate inputs and resolve target directory without submitting")
 	rootCmd.PersistentFlags().BoolVar(&disableCache, "no-cache", false, "skip checking cache in db.sqlite")
 	rootCmd.PersistentFlags().IntVar(&chunkDelay, "chunk-delay", 0, "chunk delay. default 2")
 	rootCmd.PersistentFlags().IntVar(&chunkSize, "chunk-size", 0, "chunk size. default 200")
 	rootCmd.PersistentFlags().IntVar(&cooldownMinMs, "cooldown-min-ms", 1000, "minimum cooldown between 115 API calls in milliseconds. default 1000")
 	rootCmd.PersistentFlags().IntVar(&cooldownMaxMs, "cooldown-max-ms", 1100, "maximum cooldown between 115 API calls in milliseconds. default 1100")
-	rootCmd.Flags().IntVar(&clearTaskNum, "clear-task-type", 0, "clear offline task type: 1-6.\n 1: OfflineClearDone\n 2: OfflineClearAll\n 3: OfflineClearFailed\n 4: OfflineClearRunning\n 5: OfflineClearDoneAndDelete\n 6: OfflineClearAllAndDelete")
+	rootCmd.Flags().IntVar(&clearTaskNum, "clear-task-type", 0, "clear offline task type 1-6 (deprecated: use 'task clear --type')")
 	rootCmd.AddCommand(magnetCmd)
 	// server subcommand
 	serverCmd.Flags().IntVarP(&port, "port", "p", 8115, "server port")

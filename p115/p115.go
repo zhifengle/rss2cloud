@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -419,6 +420,176 @@ func (ag *Agent) AddMagnetTaskWithResult(magnets []string, cid string, savepath 
 
 func (ag *Agent) AddMagnetTask(magnets []string, cid string, savepath string) {
 	_, _ = ag.AddMagnetTaskWithResult(magnets, cid, savepath)
+}
+
+// UserQuotaInfo combines masked account metadata with cloud storage quota.
+type UserQuotaInfo struct {
+	UserIDMasked    string `json:"user_id_masked"`
+	UserName        string `json:"user_name"`
+	IsVIP           bool   `json:"is_vip"`
+	TotalBytes      int64  `json:"total_bytes"`
+	UsedBytes       int64  `json:"used_bytes"`
+	RemainingBytes  int64  `json:"remaining_bytes"`
+	TotalFormat     string `json:"total_format,omitempty"`
+	UsedFormat      string `json:"used_format,omitempty"`
+	RemainingFormat string `json:"remaining_format,omitempty"`
+}
+
+// GetUserInfo retrieves the signed-in 115 account info.
+func (ag *Agent) GetUserInfo() (elevengo.UserInfo, error) {
+	var info elevengo.UserInfo
+	if err := ag.Agent.UserGet(&info); err != nil {
+		return info, NormalizeError(err)
+	}
+	return info, nil
+}
+
+// GetStorageInfo retrieves 115 cloud storage space usage.
+func (ag *Agent) GetStorageInfo() (elevengo.StorageInfo, error) {
+	var info elevengo.StorageInfo
+	if err := ag.Agent.StorageStat(&info); err != nil {
+		return info, NormalizeError(err)
+	}
+	return info, nil
+}
+
+// GetQuota retrieves masked account info and storage quota together.
+func (ag *Agent) GetQuota() (UserQuotaInfo, error) {
+	user, err := ag.GetUserInfo()
+	if err != nil {
+		return UserQuotaInfo{}, err
+	}
+	space, err := ag.GetStorageInfo()
+	if err != nil {
+		return UserQuotaInfo{}, err
+	}
+	return UserQuotaInfo{
+		UserIDMasked:    config.MaskValue(strconv.Itoa(user.Id)),
+		UserName:        user.Name,
+		IsVIP:           user.IsVip,
+		TotalBytes:      space.Size,
+		UsedBytes:       space.Used,
+		RemainingBytes:  space.Avail,
+		TotalFormat:     space.FormatSize,
+		UsedFormat:      space.FormatUsed,
+		RemainingFormat: space.FormatAvail,
+	}, nil
+}
+
+// OfflineDelete deletes specific offline tasks by info hash.
+func (ag *Agent) OfflineDelete(hashes []string, deleteFiles bool) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	var opts []*option.OfflineDeleteOptions
+	if deleteFiles {
+		opts = append(opts, option.OfflineDelete().DeleteDownloadedFiles())
+	}
+	return NormalizeError(ag.Agent.OfflineDelete(hashes, opts...))
+}
+
+// FeedPreview summarizes a read-only RSS fetch, filter, and dedup check.
+type FeedPreview struct {
+	Name          string               `json:"name"`
+	URL           string               `json:"url"`
+	Fetched       int                  `json:"fetched"`
+	Matched       int                  `json:"matched"`
+	Filtered      int                  `json:"filtered"`
+	SkippedCached int                  `json:"skipped_cached"`
+	PendingCount  int                  `json:"pending_count"`
+	Items         []rsssite.MagnetItem `json:"items"`
+	Errors        []string             `json:"errors,omitempty"`
+}
+
+// PreviewRssFeed fetches and filters a feed and checks local DB cache without
+// submitting anything to 115. st may be nil to skip cache checks.
+func PreviewRssFeed(cfg *rsssite.RssConfig, st *store.Store, skipCache bool) (FeedPreview, error) {
+	preview := FeedPreview{
+		Name:  cfg.Name,
+		URL:   cfg.Url,
+		Items: []rsssite.MagnetItem{},
+	}
+	listRes, err := rsssite.GetMagnetItemListWithError(cfg)
+	if err != nil {
+		preview.Errors = append(preview.Errors, err.Error())
+		return preview, err
+	}
+	preview.Fetched = listRes.Fetched
+	preview.Filtered = listRes.Filtered
+	preview.Matched = len(listRes.Items)
+	for _, item := range listRes.Items {
+		if item.Magnet == "" {
+			continue
+		}
+		if !skipCache && st != nil && st.HasItem(item.Magnet) {
+			preview.SkippedCached++
+			continue
+		}
+		preview.Items = append(preview.Items, item)
+	}
+	preview.PendingCount = len(preview.Items)
+	return preview, nil
+}
+
+// RunRssFeeds executes the given RSS feed configs. When dryRun is true it skips
+// calling 115 offline APIs and skips writing to SQLite.
+func (ag *Agent) RunRssFeeds(feeds []rsssite.RssConfig, dryRun bool) (RssRunResult, error) {
+	var (
+		res      RssRunResult
+		firstErr error
+	)
+	for i, cfg := range feeds {
+		cfgCopy := cfg
+		res.TotalFeeds++
+		if dryRun {
+			preview, err := PreviewRssFeed(&cfgCopy, ag.StoreInstance, disableCache)
+			summary := FeedRunSummary{
+				Name:          preview.Name,
+				URL:           preview.URL,
+				Fetched:       preview.Fetched,
+				Filtered:      preview.Filtered,
+				SkippedCached: preview.SkippedCached,
+				Errors:        preview.Errors,
+			}
+			res.Feeds = append(res.Feeds, summary)
+			if err != nil {
+				res.FailedFeeds++
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+			continue
+		}
+
+		listRes, listErr := rsssite.GetMagnetItemListWithError(&cfgCopy)
+		if listErr != nil {
+			summary := FeedRunSummary{
+				Name:   cfgCopy.Name,
+				URL:    cfgCopy.Url,
+				Errors: []string{listErr.Error()},
+			}
+			res.Feeds = append(res.Feeds, summary)
+			res.FailedFeeds++
+			if firstErr == nil {
+				firstErr = listErr
+			}
+			continue
+		}
+		summary, addErr := ag.addCloudTasksWithSummary(listRes.Items, &cfgCopy)
+		summary.Fetched = listRes.Fetched
+		summary.Filtered = listRes.Filtered
+		res.Feeds = append(res.Feeds, summary)
+		if addErr != nil {
+			res.FailedFeeds++
+			if firstErr == nil {
+				firstErr = addErr
+			}
+		}
+		if i != len(feeds)-1 {
+			time.Sleep(time.Second * time.Duration(chunkDelay))
+		}
+	}
+	return res, firstErr
 }
 
 func (ag *Agent) OfflineClear(num int) (err error) {

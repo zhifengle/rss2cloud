@@ -183,29 +183,34 @@ type HistoryItem struct {
 	TaskHash   string
 }
 
-// ListHistoryWithMeta returns the most recent submission records along with the
-// total matching count and whether the result was truncated by limit.
-func (s *Store) ListHistoryWithMeta(limit int, name string) ([]HistoryItem, int, bool, error) {
+// ListHistoryWithFilter returns the most recent submission records matching
+// optional feed name (exact) and title keyword (case-insensitive substring),
+// along with the total matching count and whether the result was truncated.
+func (s *Store) ListHistoryWithFilter(limit int, name, query string) ([]HistoryItem, int, bool, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	countQuery := "SELECT COUNT(*) FROM rss_items"
-	query := "SELECT id, COALESCE(title,''), COALESCE(configName,''), COALESCE(configUrl,''), createdAt, COALESCE(taskHash,'') FROM rss_items"
-	var countArgs []any
-	var args []any
+	where := ""
+	var filterArgs []any
 	if name != "" {
-		countQuery += " WHERE configName = ?"
-		query += " WHERE configName = ?"
-		countArgs = append(countArgs, name)
-		args = append(args, name)
+		where += " AND configName = ?"
+		filterArgs = append(filterArgs, name)
 	}
+	if query != "" {
+		where += " AND LOWER(COALESCE(title,'')) LIKE LOWER(?)"
+		filterArgs = append(filterArgs, "%"+query+"%")
+	}
+	if where != "" {
+		where = " WHERE" + where[len(" AND"):]
+	}
+	countQuery := "SELECT COUNT(*) FROM rss_items" + where
 	var total int
-	if err := s.DBInstance.QueryRow(countQuery, countArgs...).Scan(&total); err != nil {
+	if err := s.DBInstance.QueryRow(countQuery, filterArgs...).Scan(&total); err != nil {
 		return nil, 0, false, err
 	}
-	query += " ORDER BY id DESC LIMIT ?"
-	args = append(args, limit)
-	rows, err := s.DBInstance.Query(query, args...)
+	sqlQuery := "SELECT id, COALESCE(title,''), COALESCE(configName,''), COALESCE(configUrl,''), createdAt, COALESCE(taskHash,'') FROM rss_items" + where + " ORDER BY id DESC LIMIT ?"
+	args := append(append([]any(nil), filterArgs...), limit)
+	rows, err := s.DBInstance.Query(sqlQuery, args...)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -222,6 +227,12 @@ func (s *Store) ListHistoryWithMeta(limit int, name string) ([]HistoryItem, int,
 		return nil, 0, false, err
 	}
 	return items, total, total > len(items), nil
+}
+
+// ListHistoryWithMeta returns the most recent submission records along with the
+// total matching count and whether the result was truncated by limit.
+func (s *Store) ListHistoryWithMeta(limit int, name string) ([]HistoryItem, int, bool, error) {
+	return s.ListHistoryWithFilter(limit, name, "")
 }
 
 // ListHistory returns the most recent submission records, newest first.

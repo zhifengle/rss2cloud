@@ -155,6 +155,53 @@ func (s *Session) Mkdir(ctx context.Context, target string) (Entry, error) {
 	return entry, nil
 }
 
+// MkdirAll ensures target and all missing parent directories exist.
+// Existing directories are reused; existing non-directory segments return ErrNotDirectory.
+func (s *Session) MkdirAll(ctx context.Context, target string) (Entry, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(target), "/")
+	if trimmed == "" || target == "/" {
+		return s.root, nil
+	}
+	rawName := rawBaseName(target)
+	if rawName == "." || rawName == ".." {
+		return Entry{}, ErrInvalidName
+	}
+
+	absPath := s.absPath(target)
+	if absPath == "/" {
+		return s.root, nil
+	}
+	segments := strings.Split(strings.TrimPrefix(absPath, "/"), "/")
+	current := s.root
+	currentPath := "/"
+	for _, seg := range segments {
+		if err := validateBaseName(seg); err != nil {
+			return Entry{}, err
+		}
+		nextPath := path.Join(currentPath, seg)
+		next, err := s.driver.Lookup(ctx, current.ID, seg)
+		if err == nil {
+			if !next.IsDir() {
+				return Entry{}, ErrNotDirectory
+			}
+			current = next
+			currentPath = nextPath
+			continue
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return Entry{}, err
+		}
+		created, mkdirErr := s.driver.Mkdir(ctx, current.ID, seg)
+		if mkdirErr != nil {
+			return Entry{}, mkdirErr
+		}
+		s.invalidateCachedDirs(current.ID)
+		current = created
+		currentPath = nextPath
+	}
+	return current, nil
+}
+
 func (s *Session) Rename(ctx context.Context, target, newName string) (Entry, error) {
 	if err := validateBaseName(newName); err != nil {
 		return Entry{}, err
@@ -173,39 +220,157 @@ func (s *Session) Rename(ctx context.Context, target, newName string) (Entry, er
 	return result, nil
 }
 
-func (s *Session) Mv(ctx context.Context, targetDir string, sources ...string) ([]Entry, error) {
+// ConflictKind classifies a name/type collision on move or rename operations.
+type ConflictKind string
+
+const (
+	ConflictFileFile     ConflictKind = "file_file"
+	ConflictFolderFolder ConflictKind = "dir_dir"
+	ConflictFileFolder   ConflictKind = "file_dir"
+	ConflictFolderFile   ConflictKind = "dir_file"
+)
+
+func classifyConflict(src, existing Entry) ConflictKind {
+	switch {
+	case src.IsDir() && existing.IsDir():
+		return ConflictFolderFolder
+	case src.IsDir() && !existing.IsDir():
+		return ConflictFolderFile
+	case !src.IsDir() && existing.IsDir():
+		return ConflictFileFolder
+	default:
+		return ConflictFileFile
+	}
+}
+
+// MoveConflict describes a single conflict detected before moving/renaming.
+type MoveConflict struct {
+	Source       Entry        `json:"source"`
+	Existing     *Entry       `json:"existing,omitempty"`
+	ConflictKind ConflictKind `json:"conflict_kind"`
+	Reason       string       `json:"reason,omitempty"`
+}
+
+// MoveConflictError reports preflight conflicts before any mutation is applied.
+type MoveConflictError struct {
+	Conflicts []MoveConflict
+}
+
+func (e *MoveConflictError) Error() string {
+	return ErrMoveConflict.Error()
+}
+
+func (e *MoveConflictError) Unwrap() error {
+	return ErrMoveConflict
+}
+
+// Is keeps backwards compatibility with callers checking ErrAlreadyExists.
+func (e *MoveConflictError) Is(target error) bool {
+	return target == ErrMoveConflict || target == ErrAlreadyExists
+}
+
+// MovePlan holds resolved target, planned sources, and preflight conflicts for Mv.
+type MovePlan struct {
+	Target    Entry
+	Planned   []Entry
+	Conflicts []MoveConflict
+}
+
+type resolvedSource struct {
+	entry Entry
+	path  string
+}
+
+func (s *Session) planMvResolved(ctx context.Context, targetDir string, sources ...string) (MovePlan, []resolvedSource, error) {
 	target, err := s.resolveTargetDir(ctx, targetDir)
+	if err != nil {
+		return MovePlan{}, nil, err
+	}
+	targetEntries, err := s.listDirCached(ctx, target)
+	if err != nil {
+		return MovePlan{}, nil, err
+	}
+	existingByName := make(map[string]Entry, len(targetEntries))
+	for _, e := range targetEntries {
+		existingByName[e.Name] = e
+	}
+
+	plan := MovePlan{
+		Target:  target,
+		Planned: make([]Entry, 0, len(sources)),
+	}
+	resolved := make([]resolvedSource, 0, len(sources))
+	seenByName := make(map[string]Entry, len(sources))
+
+	for _, src := range sources {
+		srcEntry, srcPath, err := s.Resolve(ctx, src)
+		if err != nil {
+			return MovePlan{}, nil, err
+		}
+		if srcEntry.ParentID != target.ID {
+			if existing, ok := existingByName[srcEntry.Name]; ok {
+				existingCopy := existing
+				plan.Conflicts = append(plan.Conflicts, MoveConflict{
+					Source:       srcEntry,
+					Existing:     &existingCopy,
+					ConflictKind: classifyConflict(srcEntry, existing),
+					Reason:       "target already contains an entry with the same name",
+				})
+				continue
+			}
+		}
+		if prev, ok := seenByName[srcEntry.Name]; ok {
+			prevCopy := prev
+			plan.Conflicts = append(plan.Conflicts, MoveConflict{
+				Source:       srcEntry,
+				Existing:     &prevCopy,
+				ConflictKind: classifyConflict(srcEntry, prev),
+				Reason:       "duplicate source basename in batch",
+			})
+			continue
+		}
+		seenByName[srcEntry.Name] = srcEntry
+		plan.Planned = append(plan.Planned, srcEntry)
+		resolved = append(resolved, resolvedSource{entry: srcEntry, path: srcPath})
+	}
+	return plan, resolved, nil
+}
+
+// PlanMv validates sources against targetDir and reports conflicts without mutating.
+func (s *Session) PlanMv(ctx context.Context, targetDir string, sources ...string) (MovePlan, error) {
+	plan, _, err := s.planMvResolved(ctx, targetDir, sources...)
+	return plan, err
+}
+
+func (s *Session) Mv(ctx context.Context, targetDir string, sources ...string) ([]Entry, error) {
+	plan, resolved, err := s.planMvResolved(ctx, targetDir, sources...)
 	if err != nil {
 		return nil, err
 	}
+	if len(plan.Conflicts) > 0 {
+		return nil, &MoveConflictError{Conflicts: plan.Conflicts}
+	}
 
-	results := make([]Entry, 0, len(sources))
+	results := make([]Entry, 0, len(resolved))
 	affectedDirIDs := make(map[string]struct{})
 	defer func() {
 		if len(affectedDirIDs) > 0 {
 			s.invalidateCachedDirSet(affectedDirIDs)
 		}
 	}()
-	for _, src := range sources {
-		srcEntry, srcPath, err := s.Resolve(ctx, src)
+	for _, r := range resolved {
+		moved, err := s.driver.Move(ctx, plan.Target.ID, r.entry.ID)
 		if err != nil {
 			if len(results) > 0 {
-				return results, &PartialError{Err: err, FailedAt: src, Applied: results}
+				return results, &PartialError{Err: err, FailedAt: r.path, Applied: results}
 			}
 			return results, err
 		}
-		moved, err := s.driver.Move(ctx, target.ID, srcEntry.ID)
-		if err != nil {
-			if len(results) > 0 {
-				return results, &PartialError{Err: err, FailedAt: src, Applied: results}
-			}
-			return results, err
-		}
-		affectedDirIDs[srcEntry.ParentID] = struct{}{}
-		affectedDirIDs[target.ID] = struct{}{}
+		affectedDirIDs[r.entry.ParentID] = struct{}{}
+		affectedDirIDs[plan.Target.ID] = struct{}{}
 		results = append(results, moved)
 		// If cwd or an ancestor was moved, invalidate to root.
-		s.invalidateCwdIfAffected(srcPath)
+		s.invalidateCwdIfAffected(r.path)
 	}
 	return results, nil
 }

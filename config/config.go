@@ -73,8 +73,10 @@ type ProxyConfig struct {
 
 // ConfigSource tracks the source of loaded configuration for cookie save operations
 type ConfigSource struct {
-	TOMLPath    string // Path to config.toml if loaded
-	CookiesPath string // Path to cookies file that was read
+	TOMLPath        string // Path to config.toml if loaded
+	CookiesPath     string // Path to cookies file that was read
+	TOMLCookiesFile string // Resolved cookies_file path from config.toml (even if missing)
+	InlineCookies   bool   // True when config.toml contains inline auth.cookies
 }
 
 // CLIParams captures command-line parameters
@@ -318,14 +320,20 @@ func LoadWithOptions(cliParams CLIParams, options LoadOptions) (*Config, *Config
 	}
 
 	// Track cookies path from TOML if configured
-	if options.Auth && tomlConfig != nil && tomlConfig.Auth.CookiesFile != "" {
-		cookiesPath := ResolveCookiesFile(tomlConfig.Auth.CookiesFile, tomlPath)
-		data, err := os.ReadFile(cookiesPath)
-		if err != nil {
-			return nil, nil, err
+	if options.Auth && tomlConfig != nil {
+		if tomlConfig.Auth.Cookies != "" {
+			source.InlineCookies = true
 		}
-		tomlConfig.Auth.Cookies = string(data)
-		source.CookiesPath = cookiesPath
+		if tomlConfig.Auth.CookiesFile != "" {
+			cookiesPath := ResolveCookiesFile(tomlConfig.Auth.CookiesFile, tomlPath)
+			source.TOMLCookiesFile = cookiesPath
+			data, err := os.ReadFile(cookiesPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			tomlConfig.Auth.Cookies = string(data)
+			source.CookiesPath = cookiesPath
+		}
 	}
 
 	// Step 3: Resolve configuration by priority

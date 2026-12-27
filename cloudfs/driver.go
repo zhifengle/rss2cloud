@@ -60,6 +60,10 @@ type Searcher interface {
 	Search(ctx context.Context, dirID, keyword string, opts SearchOptions) ([]Entry, error)
 }
 
+type BatchRenamer interface {
+	BatchRename(ctx context.Context, nameMap map[string]string) error
+}
+
 // Driver is the aggregate facade combining all capability interfaces.
 type Driver interface {
 	Reader

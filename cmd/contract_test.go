@@ -29,7 +29,7 @@ func resetGlobalFlags(t *testing.T) {
 	clearTaskNum = 0
 	fsCwd = ""
 	fsRootID = ""
-	fsSearchMvType = 0
+	fsSearchMvType = "all"
 	fsSearchMvExt = ""
 	fsFlattenDryRun = false
 	fsFlattenKeepEmptyDirs = false
@@ -44,7 +44,7 @@ func resetGlobalFlags(t *testing.T) {
 		globalConfigPath = ""
 		globalNonInteractive = false
 		globalQuiet = false
-		fsSearchMvType = 0
+		fsSearchMvType = "all"
 		fsSearchMvExt = ""
 		fsFlattenDryRun = false
 		fsFlattenKeepEmptyDirs = false

@@ -35,6 +35,7 @@ func toHistoryItemJSON(h store.HistoryItem) historyItemJSON {
 var (
 	historyLimit    int
 	historyName     string
+	historyQuery    string
 	historyFullName bool
 )
 
@@ -55,7 +56,7 @@ var historyCmd = &cobra.Command{
 		}
 		defer st.Close()
 
-		items, total, truncated, err := st.ListHistoryWithMeta(historyLimit, historyName)
+		items, total, truncated, err := st.ListHistoryWithFilter(historyLimit, historyName, historyQuery)
 		if err != nil {
 			return err
 		}
@@ -84,6 +85,7 @@ var historyCmd = &cobra.Command{
 func init() {
 	historyCmd.Flags().IntVarP(&historyLimit, "limit", "n", 20, "number of records (most recent first)")
 	historyCmd.Flags().StringVar(&historyName, "name", "", "filter by RSS feed config name")
+	historyCmd.Flags().StringVar(&historyQuery, "query", "", "filter by title keyword (case-insensitive substring)")
 	historyCmd.Flags().BoolVar(&historyFullName, "full-name", false, "show the original title without tag removal or truncation")
 	rootCmd.AddCommand(historyCmd)
 }
