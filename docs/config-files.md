@@ -95,7 +95,7 @@ Cookie = "UID=xxx; CID=xxx; SEID=xxx; KID=xxx"
 
 #### [proxy] 代理配置
 
-- `http`: HTTP 代理地址，默认 http://127.0.0.1:10809
+- `http`: HTTP 代理地址，默认 `http://127.0.0.1:10809`（也可通过环境变量 `HTTPS_PROXY` 覆盖）
 
 #### [[rss]] RSS 订阅配置
 
@@ -107,10 +107,10 @@ Cookie = "UID=xxx; CID=xxx; SEID=xxx; KID=xxx"
 
 可选字段：
 
-- `cid`: 115 云存储目录 ID
-- `savepath`: 保存路径
-- `filter`: 内容过滤规则（白名单，匹配的标题会被离线）
-- `exclude`: 内容排除规则（黑名单，匹配的标题不会被离线）
+- `cid`: 115 云存储目录 ID（可通过 `rss2cloud fs stat /目标目录` 获取，或从浏览器打开 115 目录地址栏的 `?cid=...` 读取）
+- `savepath`: 保存路径（支持多级路径如 `文件夹/子文件夹`；不设置时使用 115 默认行为）
+- `filter`: 内容过滤规则（白名单，匹配的标题会被离线；支持普通子串或 `/.../` 正则）
+- `exclude`: 内容排除规则（黑名单，匹配的标题不会被离线；支持普通子串或 `/.../` 正则，可与 `filter` 同时使用）
 - `expiration`: 缓存过期时间（秒）
 
 #### [sites."<域名>"] 站点配置

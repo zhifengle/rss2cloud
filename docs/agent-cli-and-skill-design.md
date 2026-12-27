@@ -1,6 +1,6 @@
 # 面向 Agent / Skill 的 CLI 完善设计方案
 
-> **当前状态**：Phase A（commit `1326f12`）与 Phase B1（commit `48519f2`）已实现并提交；Phase B2 正在推进中；Phase C（`SKILL.md`）计划下一步推进；Phase D 暂缓。
+> **当前状态**：Phase A、Phase B1、Phase B2 与 Phase C（`skills/rss2cloud/SKILL.md`）均已实现；Phase D 暂缓。
 
 ## 1. 文档目的与背景
 
@@ -12,7 +12,7 @@
 
 1. **RSS 离线投递**（`rsssite/` + `p115/` + `store/`）：支持 `mikanani / nyaa / dmhy / acgnx / rsshub / anibt` 抓取、白名单/黑名单过滤及 SQLite 磁链去重。
 2. **手动磁链与任务管理**（`cmd/rss2cloud.go`、`cmd/task.go`、`cmd/history.go`、`server/`）：支持单条/文本文件提交磁链、HTTP `POST /add`、查看 115 实时离线任务与本地投递历史。
-3. **云盘文件系统**（`cloudfs/` + `p115/filesystem.go` + `cmd/fs*.go`）：已实现路径规范化、防歧义解析、目录缓存、操作级限流、`SearchMove`、`Flatten` 及交互式 `fs shell`（详见 [fs-path-and-cli-spec.md](./fs-path-and-cli-spec.md) 与 [architecture.md](./architecture.md)）。上传能力目前停留在 [upload-implementation.md](./proposals/upload-implementation.md)，尚未落地代码。
+3. **云盘文件系统**（`cloudfs/` + `p115/filesystem.go` + `cmd/fs*.go`）：已实现路径规范化、防歧义解析、目录缓存、操作级限流、`SearchMove`、`Flatten` 及交互式 `fs shell`（详见 [fs-path-and-cli-spec.md](./fs-path-and-cli-spec.md) 与 [architecture.md](./architecture.md)）。`<=5 GiB` 上传（Phase 1+2）已实现，`>5 GiB` 分片上传（Phase 3）仍暂缓，详见 [upload-implementation.md](./proposals/upload-implementation.md)。
 
 ### 1.2 面向 Agent / Skill 的 6 个核心契约缺口
 
@@ -262,10 +262,10 @@ rss2cloud
 - **`rss2cloud task list [-n <limit>] [-s <status>] [--full-name]`**（保留 `rss2cloud task` 作为默认等价入口）：
   - JSON 输出对齐 `elevengo.OfflineTask` 实际字段：`info_hash / name / size / status / percent / url / file_id`（不包含 SDK 未提供的 `save_dir_id`），同时包含 `count / total / truncated`，不默认删 tag 或截断名称。
 - **`rss2cloud task delete <hash...> [--delete-files --yes]`**：
-  - 基于 `elevengo.OfflineDelete` 删除指定离线任务；带 `--delete-files` 时必须同时显式传 `--yes`（非交互模式下缺失则返回退出码 `2`）。
+  - 基于 `elevengo.OfflineDelete` 删除指定离线任务；带 `--delete-files` 时始终必须显式传 `--yes`（缺失则返回退出码 `2`）。
 - **`rss2cloud task clear --type <enum> [--dry-run] [--yes]`**：
   - 命名枚举取代裸数字：`done`、`all`、`failed`、`running`、`done-and-delete`、`all-and-delete`（对应 `elevengo.OfflineClear` 与 `115Life` `CloudClearFlag`）。
-  - `done-and-delete`、`all-and-delete` 在非交互模式下强制要求 `--yes`。
+  - `done-and-delete`、`all-and-delete` 始终强制要求 `--yes`。
   - 保留根命令 `--clear-task-type` 作为兼容入口并标记 `Deprecated`。
 - **`rss2cloud history [--limit <N>] [--name <feed>] [--query <keyword>] [--full-name]`**：
   - 补齐 `--json` 输出（含 `count / total / truncated`）与标题关键词筛选。
@@ -313,7 +313,7 @@ rss2cloud
 | --- | --- | --- |
 | **只读探查**（无副作用） | `doctor`、`quota`、`auth status`、`config show`、`rss list`、`rss preview`、`task list`、`history`、`fs pwd/ls/stat/search/link`、`fs star list`、`fs label list/files` | Agent 可自由调用；绝不泄漏明文 Cookie；大列表支持 `--limit`。 |
 | **可逆 / 常规写操作** | `fs rm`（进回收站）、`fs batch-rename`、`fs mv`、`fs search-mv`、`fs flatten`、`fs mkdir`、`fs rename`、`fs cp`、`fs star add/remove`、`fs label create/delete/tag`、`fs upload`、`magnet`、`rss run`、`task delete`（仅删任务记录） | 默认不要求 `--yes`；高频整理与删除命令必须支持 `--dry-run` 并返回结构化回执；`batch-rename` 支持 `--save-rollback`。 |
-| **不可逆 / 高影响操作** | `task clear --type done-and-delete \| all-and-delete`、`task delete --delete-files` | 非交互模式下**强制要求 `--yes`**，缺参直接返回退出码 `2`（`CONFIRMATION_REQUIRED`）。 |
+| **不可逆 / 高影响操作** | `task clear --type done-and-delete \| all-and-delete`、`task delete --delete-files` | **始终强制要求 `--yes`**，缺参直接返回退出码 `2`（`CONFIRMATION_REQUIRED`）。 |
 
 ---
 
@@ -331,7 +331,7 @@ rss2cloud
 
 ## 8. 分阶段落地路线与验收清单
 
-### 8.1 Phase A：底座契约与风控硬化（✅ 已落地，commit `1326f12`）
+### 8.1 Phase A：底座契约与风控硬化（✅ 已落地）
 
 **目标**：建立可靠、无歧义的机器调用底线，杜绝静默失败与风控死循环。
 
@@ -354,19 +354,19 @@ rss2cloud
 
 **目标**：零新增外部 SDK 依赖，拆分为两步交付，降低单次变更风险。
 
-#### Phase B1：Agent 主闭环（✅ 已落地，commit `48519f2`）
+#### Phase B1：Agent 主闭环（✅ 已落地）
 
 - **范围**：
   - 自检与账号：`doctor [--check-auth]`、`quota`（与 `doctor --check-auth` 复用 `UserGet` + `StorageStat`）、`auth status`、`auth login`、`auth import --stdin [--verify]`（拦截内联 `auth.cookies` 冲突）、`config show`。
   - RSS 与离线：`rss list / preview / run`、`magnet --dir / --stdin / --dry-run`、`task delete`、`task clear`（命名枚举 + `--yes`）、`history --query`。
   - 文件系统核心：`fs search`（含 `type=0..7`，与 `--ext` 互斥）、`fs ls` 过滤/排序/limit（含 `truncated`）、`fs mkdir -p`、`fs batch-rename`（含 `--dry-run`、环/链预检与 rollback）、`fs mv` 统一冲突预检明细、`fs search-mv --dry-run`、`fs rm --dry-run`、`fs flatten --json` 条目明细。
 - **验收标准**：
-  - 可完成 `<your-cookie-extractor> | rss2cloud auth import --stdin --verify --json` 全链路且无明文泄漏；存在内联 `auth.cookies` 时非交互模式稳定返回退出码 `2`。
+  - 可完成 `<your-cookie-extractor> | rss2cloud auth import --stdin --verify --json` 全链路且无明文泄漏；存在内联 `auth.cookies` 时始终稳定返回退出码 `2`。
   - 所有“查-审-改”路径（`rss preview -> run`、`fs search -> batch-rename --dry-run -> batch-rename`、`fs flatten --dry-run -> flatten`、`fs search-mv --dry-run -> search-mv`）均可仅凭 JSON 输出驱动。
-  - `task clear --type done-and-delete` 与 `task delete --delete-files` 在非交互模式下缺 `--yes` 时稳定返回退出码 `2`。
+  - `task clear --type done-and-delete` 与 `task delete --delete-files` 缺 `--yes` 时始终稳定返回退出码 `2`。
   - `fs search` 同时传入 `--ext` 与非 `all`/`0` 的 `--type` 时稳定返回退出码 `2`。
 
-#### Phase B2：115 扩展域（✅ 已落地，commit `dea6996`）
+#### Phase B2：115 扩展域（✅ 已落地）
 
 - **范围**：在完成操作层限流下沉（避免 `RateLimitedDriver` 装饰器组合爆炸）后，补齐 `fs star`、`fs label`、`fs link`（默认脱敏 `Cookie`）与 `fs upload`（衔接 [upload-implementation.md](./proposals/upload-implementation.md) Phase 1+2，≤5GB）。
 - **验收标准**：

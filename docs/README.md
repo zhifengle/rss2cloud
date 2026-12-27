@@ -4,6 +4,7 @@
 
 ## 使用与配置
 
+- [CLI 使用指南](./cli-usage.md)
 - [配置文件说明](./config-files.md)
 - [Linux systemd 安装](./linux-systemd-install.md)
 
@@ -13,12 +14,13 @@
 - [cloudfs 接口契约](./cloudfs-contract.md)
 - [路径与命令语义规范](./fs-path-and-cli-spec.md)
 - [115 Provider 约束](./provider-115-spec.md)
+- [fs/cloudfs 与 CLI 当前实现状态](./fs-current-status.md)
 
 ## 路线图与设计提案
 
 - [面向 Agent / Skill 的 CLI 完善设计方案](./agent-cli-and-skill-design.md)
 - [rss2cloud Agent Skill](../skills/rss2cloud/SKILL.md)
-- [115 上传功能实现方案（未实现提案）](./proposals/upload-implementation.md)
+- [115 上传功能实现方案（Phase 1+2 已实现，Phase 3 提案）](./proposals/upload-implementation.md)
 
 ## 归档记录
 
@@ -26,9 +28,10 @@
 
 ## 阅读建议
 
-- 初次部署或配置账号：先看 [配置文件说明](./config-files.md) 与 [Linux systemd 安装](./linux-systemd-install.md)。
+- 初次部署或上手命令：先看 [CLI 使用指南](./cli-usage.md)、[配置文件说明](./config-files.md) 与 [Linux systemd 安装](./linux-systemd-install.md)。
 - 理解整体设计与边界：从 [架构说明](./architecture.md) 入手，再读 [cloudfs 接口契约](./cloudfs-contract.md)、[路径与命令语义规范](./fs-path-and-cli-spec.md) 和 [115 Provider 约束](./provider-115-spec.md)。
-- 关注后续演进：阅读 [面向 Agent / Skill 的 CLI 完善设计方案](./agent-cli-and-skill-design.md) 与 [115 上传功能实现方案（未实现提案）](./proposals/upload-implementation.md)。
+- 查看当前落地范围：阅读 [fs/cloudfs 与 CLI 当前实现状态](./fs-current-status.md)。
+- 关注后续演进：阅读 [面向 Agent / Skill 的 CLI 完善设计方案](./agent-cli-and-skill-design.md) 与 [115 上传功能实现方案（Phase 1+2 已实现，Phase 3 提案）](./proposals/upload-implementation.md)。
 - 追溯历史迁移背景：参见归档的 [`fs shell` Readline 迁移说明](./archive/fs-shell-readline-migration.md)。
 
 ## 维护约定

@@ -1,6 +1,6 @@
 # 115 上传功能实现方案
 
-> **状态：设计提案（未实现）** — 当前归属 [Agent CLI 设计方案](../agent-cli-and-skill-design.md) 中的 Phase B2，代码尚未落地。
+> **状态：部分实现** — Phase 1（≤200 MiB `UploadSample`）与 Phase 2（≤5 GiB `UploadCreateTicket` + HTTP PUT）已落地（`p115/upload.go`、`cmd/fs_upload.go`）；Phase 3（>5 GiB OSS 分片上传）暂未实现，保留作为远期提案。
 
 ## 1. 文档目的
 

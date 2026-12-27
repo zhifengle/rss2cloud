@@ -17,7 +17,7 @@ Use `rss2cloud` as a stateless, machine-readable CLI for 115 cloud storage and o
    - Do not read or print `.cookies` files or `auth.cookies` values into chat context.
    - Do not pass `--include-cookie` to `fs link` unless the user explicitly asks to export plaintext `Cookie` headers for an external player/downloader.
 4. **Follow the safe workflow**: `Preflight -> Read-only inspect -> --dry-run preview -> Execute -> Verify`.
-5. **Gate irreversible deletes**: Never pass `--yes` to `task clear --type done-and-delete|all-and-delete` or `task delete --delete-files` without explicit user confirmation.
+5. **Gate irreversible deletes**: `task clear --type done-and-delete|all-and-delete` and `task delete --delete-files` always require `--yes`. Never pass `--yes` to them without explicit user confirmation.
 6. **Respect `truncated: true`**: Whenever list output (`fs.ls`, `fs.search`, `task.list`, `history`, `fs.star.list`, `fs.label.files`) reports `truncated: true`, narrow filters or raise `--limit` before claiming completeness.
 
 ## 2. Preflight (First Step)
@@ -44,8 +44,8 @@ When any command exits with code `3` (`AUTH_REQUIRED`, `AUTH_EXPIRED`, or `SESSI
 2. If present, run the exporter and importer **in a single shell pipe** so plaintext cookies never enter logs or model context:
 
    ```bash
-   # POSIX / bash
-   "$RSS2CLOUD_COOKIE_CMD" | rss2cloud auth import --stdin --verify --json
+   # POSIX / bash (RSS2CLOUD_COOKIE_CMD must come from trusted local config)
+   sh -c "$RSS2CLOUD_COOKIE_CMD" | rss2cloud auth import --stdin --verify --json
    ```
 
    ```powershell
@@ -86,13 +86,13 @@ All commands accept global flags: `--json`, `--config <path>`, `--non-interactiv
 - **Offline & History**:
   - `magnet [link...] [-l <link>] [--text <file>] [--stdin] [--cid <id> | --dir <cloud-path>] [--savepath <name>] [--dry-run]`
   - `task list [-n <N>] [-s all|done|failed|running] [--full-name]` (`rss2cloud task` is an alias)
-  - `task delete <hash...> [--delete-files --yes]`
-  - `task clear --type <done|all|failed|running|done-and-delete|all-and-delete> [--dry-run] [--yes]`
+  - `task delete <hash...> [--delete-files --yes]` (always requires `--yes` with `--delete-files`)
+  - `task clear --type <done|all|failed|running|done-and-delete|all-and-delete> [--dry-run] [--yes]` (`done-and-delete` / `all-and-delete` always require `--yes`)
   - `history [--limit <N>] [--name <feed>] [--query <keyword>] [--full-name]`
 - **Cloud Filesystem (`fs`)**:
   - `fs pwd` | `fs stat <path>` | `fs ls [path] [--dirs-only|--files-only] [--sort name|size] [--limit <N>]`
   - `fs search <root> <keyword> [--type all|doc|image|audio|video|archive|app|book|0-7] [--ext <ext>] [--include-dirs] [--limit <N>]` (`--type` and `--ext` are mutually exclusive)
-  - `fs mkdir [-p|--parents] <path...>`
+  - `fs mkdir [-p|--parents] <path...>` (JSON: single path -> Entry object; multiple paths -> `{count, entries}`)
   - `fs rename <path> <new-name>`
   - `fs batch-rename (--map <file> | --stdin) [--dry-run] [--save-rollback <file>]`
   - `fs mv <src...> <dst-dir> [--dry-run]`
