@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -11,9 +10,12 @@ var fsLsCmd = &cobra.Command{
 	Use:   "ls [path]",
 	Short: "List directory contents",
 	Args:  cobra.MaximumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
+		}
 
 		target := ""
 		if len(args) > 0 {
@@ -22,9 +24,19 @@ var fsLsCmd = &cobra.Command{
 
 		entries, err := session.Ls(ctx, target)
 		if err != nil {
-			printFsError(err)
-			os.Exit(1)
+			return err
 		}
-		printEntries(entries)
+		if globalJSON {
+			items := toEntriesJSON(entries)
+			writeJSONSuccess(cmd, map[string]any{
+				"count":     len(items),
+				"total":     len(items),
+				"truncated": false,
+				"items":     items,
+			})
+			return nil
+		}
+		fprintEntries(outWriter(), entries)
+		return nil
 	},
 }

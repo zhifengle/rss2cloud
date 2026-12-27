@@ -11,13 +11,17 @@ var fsPwdCmd = &cobra.Command{
 	Use:   "pwd",
 	Short: "Print current working directory",
 	Args:  cobra.NoArgs,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
-		if fsJSON {
-			printJSON(map[string]string{"cwd": session.Pwd()})
-		} else {
-			fmt.Println(session.Pwd())
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
 		}
+		if globalJSON {
+			writeJSONSuccess(cmd, map[string]string{"cwd": session.Pwd()})
+			return nil
+		}
+		fmt.Fprintln(outWriter(), session.Pwd())
+		return nil
 	},
 }

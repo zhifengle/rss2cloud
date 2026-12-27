@@ -74,7 +74,10 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.Agent.AddMagnetTask(task.Tasks, task.Cid, task.SavePath)
+	if _, err := s.Agent.AddMagnetTaskWithResult(task.Tasks, task.Cid, task.SavePath); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	// Send a response back
 	w.WriteHeader(http.StatusOK)

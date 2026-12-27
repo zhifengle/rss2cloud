@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/deadblue/elevengo"
-	llErrors "github.com/deadblue/elevengo/lowlevel/errors"
 	"github.com/deadblue/elevengo/option"
 	"github.com/zhifengle/rss2cloud/cloudfs"
 )
@@ -177,10 +176,9 @@ func (fs *FileSystem) Delete(_ context.Context, entryID string) error {
 
 func (fs *FileSystem) Search(_ context.Context, dirID, keyword string, opts cloudfs.SearchOptions) ([]cloudfs.Entry, error) {
 	var listOpt *option.FileListOptions
-	switch {
-	case opts.ExtName != "":
+	if opts.ExtName != "" {
 		listOpt = option.FileList().OnlyExtension(strings.TrimPrefix(opts.ExtName, "."))
-	case opts.FileType > 0:
+	} else if opts.FileType > 0 {
 		listOpt = option.FileList()
 		switch opts.FileType {
 		case 1:
@@ -195,6 +193,8 @@ func (fs *FileSystem) Search(_ context.Context, dirID, keyword string, opts clou
 			listOpt.OnlyArchive()
 		case 6:
 			listOpt.OnlySoftware()
+		case 7:
+			listOpt.Type = 7
 		default:
 			listOpt.ShowAll()
 		}
@@ -229,26 +229,18 @@ func mapError(err error) error {
 	if err == nil {
 		return nil
 	}
+	norm := NormalizeError(err)
 	switch {
-	case errors.Is(err, llErrors.ErrNotExist):
-		return cloudfs.ErrNotFound
-	case errors.Is(err, llErrors.ErrExist):
-		return cloudfs.ErrAlreadyExists
-	case errors.Is(err, llErrors.ErrInvalidOperation):
-		return cloudfs.ErrNotDirectory
-	case errors.Is(err, llErrors.ErrInvalidParameters):
-		return cloudfs.ErrInvalidName
-	}
-	var apiErr *llErrors.ApiError
-	if errors.As(err, &apiErr) {
-		switch apiErr.Code {
-		case 20004, 21003:
-			return cloudfs.ErrAlreadyExists
-		case 50003:
-			return cloudfs.ErrNotFound
-		case 20022:
-			return cloudfs.ErrNotDirectory
-		}
+	case errors.Is(norm, cloudfs.ErrSecurityVerification),
+		errors.Is(norm, cloudfs.ErrSessionKicked),
+		errors.Is(norm, cloudfs.ErrAuthExpired),
+		errors.Is(norm, cloudfs.ErrAuthRequired),
+		errors.Is(norm, cloudfs.ErrRateLimited),
+		errors.Is(norm, cloudfs.ErrNotFound),
+		errors.Is(norm, cloudfs.ErrAlreadyExists),
+		errors.Is(norm, cloudfs.ErrNotDirectory),
+		errors.Is(norm, cloudfs.ErrInvalidName):
+		return norm
 	}
 	return cloudfs.ErrProviderFailure
 }

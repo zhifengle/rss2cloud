@@ -583,6 +583,60 @@ cookies_file = "missing.cookies"
 	}
 }
 
+func TestLoadWithOptions_ExplicitConfigPathIsolatesFromCwd(t *testing.T) {
+	cwdDir := t.TempDir()
+	explicitDir := t.TempDir()
+
+	// Legacy files in cwd must NOT leak when ConfigPath is explicitly set.
+	if err := os.WriteFile(filepath.Join(cwdDir, ".cookies"), []byte("CWD_COOKIES"), 0600); err != nil {
+		t.Fatalf("write cwd .cookies: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cwdDir, "rss.json"), []byte(`{"cwd.com":[{"name":"cwd","url":"http://cwd.com/rss"}]}`), 0644); err != nil {
+		t.Fatalf("write cwd rss.json: %v", err)
+	}
+
+	explicitPath := filepath.Join(explicitDir, "custom.toml")
+	if err := os.WriteFile(explicitPath, []byte("[server]\nport = 9123\n"), 0644); err != nil {
+		t.Fatalf("write custom.toml: %v", err)
+	}
+
+	oldWd, _ := os.Getwd()
+	defer os.Chdir(oldWd)
+	os.Chdir(cwdDir)
+
+	cfg, source, err := LoadWithOptions(CLIParams{ConfigPath: explicitPath}, LoadAllOptions())
+	if err != nil {
+		t.Fatalf("LoadWithOptions explicit failed: %v", err)
+	}
+	if source.TOMLPath != explicitPath {
+		t.Fatalf("TOMLPath = %q, want %q", source.TOMLPath, explicitPath)
+	}
+	if cfg.Server.Port != 9123 {
+		t.Fatalf("Port = %d, want 9123", cfg.Server.Port)
+	}
+	if cfg.Auth.Cookies != "" {
+		t.Fatalf("expected no cwd cookies leakage, got %q", cfg.Auth.Cookies)
+	}
+	if len(cfg.RSS) != 0 {
+		t.Fatalf("expected no cwd rss leakage, got %#v", cfg.RSS)
+	}
+}
+
+func TestLoadWithOptions_ExplicitConfigPathMissingReturnsError(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte("[server]\nport = 8115\n"), 0644); err != nil {
+		t.Fatalf("write cwd config.toml: %v", err)
+	}
+	oldWd, _ := os.Getwd()
+	defer os.Chdir(oldWd)
+	os.Chdir(tmpDir)
+
+	_, _, err := LoadWithOptions(CLIParams{ConfigPath: filepath.Join(tmpDir, "does-not-exist.toml")}, LoadOptions{})
+	if err == nil {
+		t.Fatal("expected error when explicit config path does not exist")
+	}
+}
+
 // Helper function to create test RSS config
 func createTestRSSConfig(name, url string) RssConfig {
 	return RssConfig{

@@ -189,10 +189,16 @@ func (s *Session) Mv(ctx context.Context, targetDir string, sources ...string) (
 	for _, src := range sources {
 		srcEntry, srcPath, err := s.Resolve(ctx, src)
 		if err != nil {
+			if len(results) > 0 {
+				return results, &PartialError{Err: err, FailedAt: src, Applied: results}
+			}
 			return results, err
 		}
 		moved, err := s.driver.Move(ctx, target.ID, srcEntry.ID)
 		if err != nil {
+			if len(results) > 0 {
+				return results, &PartialError{Err: err, FailedAt: src, Applied: results}
+			}
 			return results, err
 		}
 		affectedDirIDs[srcEntry.ParentID] = struct{}{}
@@ -210,6 +216,7 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 		return err
 	}
 
+	copied := make([]Entry, 0, len(sources))
 	affectedDirIDs := make(map[string]struct{})
 	defer func() {
 		if len(affectedDirIDs) > 0 {
@@ -219,17 +226,25 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 	for _, src := range sources {
 		srcEntry, _, err := s.Resolve(ctx, src)
 		if err != nil {
+			if len(copied) > 0 {
+				return &PartialError{Err: err, FailedAt: src, Applied: copied}
+			}
 			return err
 		}
 		if err := s.driver.Copy(ctx, target.ID, srcEntry.ID); err != nil {
+			if len(copied) > 0 {
+				return &PartialError{Err: err, FailedAt: src, Applied: copied}
+			}
 			return err
 		}
+		copied = append(copied, srcEntry)
 		affectedDirIDs[target.ID] = struct{}{}
 	}
 	return nil
 }
 
-func (s *Session) Rm(ctx context.Context, targets ...string) error {
+func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, error) {
+	deleted := make([]Entry, 0, len(targets))
 	affectedDirIDs := make(map[string]struct{})
 	defer func() {
 		if len(affectedDirIDs) > 0 {
@@ -239,17 +254,29 @@ func (s *Session) Rm(ctx context.Context, targets ...string) error {
 	for _, target := range targets {
 		entry, entryPath, err := s.Resolve(ctx, target)
 		if err != nil {
-			return err
+			if len(deleted) > 0 {
+				return deleted, &PartialError{Err: err, FailedAt: target, Applied: deleted}
+			}
+			return deleted, err
 		}
 		if err := s.driver.Delete(ctx, entry.ID); err != nil {
-			return err
+			if len(deleted) > 0 {
+				return deleted, &PartialError{Err: err, FailedAt: target, Applied: deleted}
+			}
+			return deleted, err
 		}
 		affectedDirIDs[entry.ParentID] = struct{}{}
 		affectedDirIDs[entry.ID] = struct{}{}
+		deleted = append(deleted, entry)
 		// If cwd or an ancestor was deleted, fall back to root.
 		s.invalidateCwdIfAffected(entryPath)
 	}
-	return nil
+	return deleted, nil
+}
+
+func (s *Session) Rm(ctx context.Context, targets ...string) error {
+	_, err := s.RmEntries(ctx, targets...)
+	return err
 }
 
 // resolveTargetDir resolves a path and ensures it is a directory.

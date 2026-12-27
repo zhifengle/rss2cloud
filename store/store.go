@@ -183,34 +183,52 @@ type HistoryItem struct {
 	TaskHash   string
 }
 
-// ListHistory returns the most recent submission records, newest first.
-// A non-empty name filters by RSS feed config name. limit <= 0 defaults to 20.
-func (s *Store) ListHistory(limit int, name string) ([]HistoryItem, error) {
+// ListHistoryWithMeta returns the most recent submission records along with the
+// total matching count and whether the result was truncated by limit.
+func (s *Store) ListHistoryWithMeta(limit int, name string) ([]HistoryItem, int, bool, error) {
 	if limit <= 0 {
 		limit = 20
 	}
+	countQuery := "SELECT COUNT(*) FROM rss_items"
 	query := "SELECT id, COALESCE(title,''), COALESCE(configName,''), COALESCE(configUrl,''), createdAt, COALESCE(taskHash,'') FROM rss_items"
+	var countArgs []any
 	var args []any
 	if name != "" {
+		countQuery += " WHERE configName = ?"
 		query += " WHERE configName = ?"
+		countArgs = append(countArgs, name)
 		args = append(args, name)
+	}
+	var total int
+	if err := s.DBInstance.QueryRow(countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, false, err
 	}
 	query += " ORDER BY id DESC LIMIT ?"
 	args = append(args, limit)
 	rows, err := s.DBInstance.Query(query, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	defer rows.Close()
 	var items []HistoryItem
 	for rows.Next() {
 		var h HistoryItem
 		if err := rows.Scan(&h.ID, &h.Title, &h.ConfigName, &h.ConfigUrl, &h.CreatedAt, &h.TaskHash); err != nil {
-			return nil, err
+			return nil, 0, false, err
 		}
 		items = append(items, h)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	return items, total, total > len(items), nil
+}
+
+// ListHistory returns the most recent submission records, newest first.
+// A non-empty name filters by RSS feed config name. limit <= 0 defaults to 20.
+func (s *Store) ListHistory(limit int, name string) ([]HistoryItem, error) {
+	items, _, _, err := s.ListHistoryWithMeta(limit, name)
+	return items, err
 }
 
 func (s *Store) Close() error {

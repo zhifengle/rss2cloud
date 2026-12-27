@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"context"
-	"os"
+	"fmt"
 
 	"github.com/spf13/cobra"
 )
@@ -13,14 +13,30 @@ var fsRmCmd = &cobra.Command{
 	Use:   "rm <path...>",
 	Short: "Delete objects",
 	Args:  cobra.MinimumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
-
-		if err := session.Rm(ctx, args...); err != nil {
-			printFsError(err)
-			os.Exit(1)
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
 		}
+
+		deleted, err := session.RmEntries(ctx, args...)
+		if err != nil {
+			return err
+		}
+		if globalJSON {
+			items := toEntriesJSON(deleted)
+			writeJSONSuccess(cmd, map[string]any{
+				"dry_run": false,
+				"count":   len(items),
+				"deleted": items,
+			})
+			return nil
+		}
+		for _, e := range deleted {
+			fmt.Fprintf(outWriter(), "deleted: %s\n", e.Name)
+		}
+		return nil
 	},
 }
 

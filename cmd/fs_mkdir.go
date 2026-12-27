@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -11,15 +10,22 @@ var fsMkdirCmd = &cobra.Command{
 	Use:   "mkdir <path>",
 	Short: "Create a directory",
 	Args:  cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
+		}
 
 		entry, err := session.Mkdir(ctx, args[0])
 		if err != nil {
-			printFsError(err)
-			os.Exit(1)
+			return err
 		}
-		printEntry(entry)
+		if globalJSON {
+			writeJSONSuccess(cmd, toEntryJSON(entry))
+			return nil
+		}
+		fprintEntry(outWriter(), entry)
+		return nil
 	},
 }

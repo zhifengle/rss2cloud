@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/zhifengle/rss2cloud/config"
 	"github.com/zhifengle/rss2cloud/p115"
+	"github.com/zhifengle/rss2cloud/request"
 	"github.com/zhifengle/rss2cloud/rsssite"
 	"github.com/zhifengle/rss2cloud/server"
 )
@@ -25,30 +27,64 @@ var (
 	cooldownMaxMs int
 	clearTaskNum  int
 	rootCmd       = &cobra.Command{
-		Use:   "rss2cloud",
-		Short: `Add offline tasks to 115`,
-		Run: func(_cmd *cobra.Command, _args []string) {
-			initAgent(_cmd)
+		Use:           "rss2cloud",
+		Short:         `Add offline tasks to 115`,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		PersistentPreRun: func(_cmd *cobra.Command, _args []string) {
+			if globalQuiet {
+				log.SetOutput(io.Discard)
+			} else {
+				log.SetOutput(errWriter())
+			}
+		},
+		RunE: func(cmd *cobra.Command, _args []string) error {
+			if _, err := initAgent(cmd); err != nil {
+				return err
+			}
+			rsssite.SetConfigPath(globalConfigPath)
 			if rssJsonPath != "" {
 				rsssite.SetRssJsonPath(rssJsonPath)
 			}
 			if rssUrl != "" {
-				pAgent.AddRssUrlTask(rssUrl)
-				return
+				res, err := pAgent.AddRssUrlTaskWithResult(rssUrl)
+				if err != nil {
+					return withPartialDetails(err, map[string]any{"feeds": res.Feeds, "total_feeds": res.TotalFeeds, "failed_feeds": res.FailedFeeds})
+				}
+				if globalJSON {
+					writeJSONSuccess(cmd, res)
+				}
+				return nil
 			}
 			if clearTaskNum > 0 {
-				err := pAgent.OfflineClear(clearTaskNum - 1)
-				if err != nil {
-					log.Fatalln(err)
+				if clearTaskNum < 1 || clearTaskNum > 6 {
+					return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --clear-task-type %d: must be 1-6", clearTaskNum), nil)
 				}
-				return
+				if err := pAgent.OfflineClear(clearTaskNum - 1); err != nil {
+					return err
+				}
+				if globalJSON {
+					writeJSONSuccess(cmd, map[string]any{"cleared_type": clearTaskNum})
+				}
+				return nil
 			}
 			if qrLogin {
 				// -q without other actions: just login and save cookies
-				log.Println("login successful")
-				return
+				if globalJSON {
+					writeJSONSuccess(cmd, map[string]any{"login": true})
+				} else {
+					log.Println("login successful")
+				}
+				return nil
 			}
-			pAgent.ExecuteAllRssTask()
+			res, err := pAgent.ExecuteAllRssTaskWithResult()
+			if err != nil {
+				return withPartialDetails(err, map[string]any{"feeds": res.Feeds, "total_feeds": res.TotalFeeds, "failed_feeds": res.FailedFeeds})
+			}
+			if globalJSON {
+				writeJSONSuccess(cmd, res)
+			}
+			return nil
 		},
 	}
 	// magnet link
@@ -59,22 +95,38 @@ var (
 	magnetCmd = &cobra.Command{
 		Use:   "magnet",
 		Short: `Add magnet tasks to 115`,
-		Run: func(_cmd *cobra.Command, _args []string) {
-			initAgent(_cmd)
+		RunE: func(cmd *cobra.Command, _args []string) error {
+			if _, err := initAgent(cmd); err != nil {
+				return err
+			}
 			magnets := []string{}
 			if textFile != "" {
 				var err error
 				magnets, err = rsssite.GetMagnetsFromText(textFile)
 				if err != nil {
-					log.Fatalln(err)
+					return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
 				}
 			} else if linkUrl != "" {
 				magnets = append(magnets, linkUrl)
 			}
 			if len(magnets) == 0 {
-				log.Fatalln("magnets is empty")
+				return newCLIError(ExitInvalidArgs, "INVALID_ARGS", "magnets is empty", nil)
 			}
-			pAgent.AddMagnetTask(magnets, cid, savepath)
+			res, err := pAgent.AddMagnetTaskWithResult(magnets, cid, savepath)
+			if err != nil {
+				return withPartialDetails(err, map[string]any{
+					"requested": res.Requested,
+					"submitted": res.Submitted,
+					"rejected":  res.Rejected,
+					"hashes":    res.Hashes,
+				})
+			}
+			if globalJSON {
+				writeJSONSuccess(cmd, res)
+			} else {
+				fmt.Fprintf(outWriter(), "submitted %d/%d magnet task(s)\n", res.Submitted, res.Requested)
+			}
+			return nil
 		},
 	}
 	// server subcommand
@@ -83,21 +135,29 @@ var (
 	serverCmd = &cobra.Command{
 		Use:   "server",
 		Short: `Start server`,
-		Run: func(_cmd *cobra.Command, _args []string) {
-			cfg := initAgent(_cmd)
+		RunE: func(cmd *cobra.Command, _args []string) error {
+			cfg, err := initAgent(cmd)
+			if err != nil {
+				return err
+			}
 			server.New(pAgent, cfg.Server.Port).StartServer()
+			return nil
 		},
 	}
 )
 
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if code := executeWith(os.Args[1:], os.Stdout, os.Stderr); code != ExitOK {
+		os.Exit(code)
 	}
 }
 
 func init() {
+	rootCmd.PersistentFlags().BoolVar(&globalJSON, "json", false, "output as JSON envelope")
+	rootCmd.PersistentFlags().StringVar(&globalConfigPath, "config", "", "path to config.toml")
+	rootCmd.PersistentFlags().BoolVar(&globalNonInteractive, "non-interactive", false, "disable interactive prompts and qrcode login")
+	rootCmd.PersistentFlags().BoolVar(&globalQuiet, "quiet", false, "suppress non-essential stderr logs")
+
 	rootCmd.PersistentFlags().StringVarP(&rssUrl, "url", "u", "", "rss url")
 	rootCmd.PersistentFlags().StringVar(&cookies, "cookies", "", "115 cookies")
 	rootCmd.PersistentFlags().StringVarP(&rssJsonPath, "rss", "r", "", "rss json path")
@@ -120,7 +180,9 @@ func init() {
 
 func buildCLIParams(cmd *cobra.Command) config.CLIParams {
 	cliParams := config.CLIParams{
-		Cookies: cookies,
+		ConfigPath: globalConfigPath,
+		Cookies:    cookies,
+		RSSPath:    rssJsonPath,
 	}
 
 	if commandFlagChanged(cmd, "no-cache") {
@@ -157,14 +219,16 @@ func commandFlagChanged(cmd *cobra.Command, name string) bool {
 	return cmd.Flags().Changed(name) || cmd.InheritedFlags().Changed(name) || cmd.PersistentFlags().Changed(name)
 }
 
-func initAgent(cmd *cobra.Command) *config.Config {
+func initAgent(cmd *cobra.Command) (*config.Config, error) {
 	cliParams := buildCLIParams(cmd)
 
-	cfg, _, err := config.LoadWithOptions(cliParams, config.LoadOptions{Auth: true})
+	cfg, source, err := config.LoadWithOptions(cliParams, config.LoadOptions{Auth: true, Sites: true})
 	if err != nil {
-		log.Fatalln(err)
+		return nil, newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
 	}
 
+	request.ApplyConfig(cfg)
+	rsssite.SetConfigPath(globalConfigPath)
 	p115.SetOption(p115.Option{
 		DisableCache:  cfg.P115.DisableCache,
 		ChunkDelay:    cfg.P115.ChunkDelay,
@@ -172,19 +236,33 @@ func initAgent(cmd *cobra.Command) *config.Config {
 		CooldownMinMs: cfg.P115.CooldownMinMs,
 		CooldownMaxMs: cfg.P115.CooldownMaxMs,
 		DatabasePath:  cfg.Database.Path,
+		ConfigPath:    globalConfigPath,
+		CookiesPath:   source.CookiesPath,
 	})
 
 	var agentErr error
 	if qrLogin {
-		// -q: try existing cookies first, fall back to qrcode login
-		pAgent, agentErr = p115.NewAgentByQrcode()
+		if cfg.Auth.Cookies != "" {
+			pAgent, agentErr = p115.NewAgent(cfg.Auth.Cookies)
+			if agentErr != nil {
+				if isNonInteractive(cmd) {
+					return nil, newCLIError(ExitInvalidArgs, "NON_INTERACTIVE_UNSUPPORTED", "qrcode login is disabled in non-interactive mode", agentErr)
+				}
+				pAgent, agentErr = p115.QrcodeLogin()
+			}
+		} else {
+			if isNonInteractive(cmd) {
+				return nil, newCLIError(ExitInvalidArgs, "NON_INTERACTIVE_UNSUPPORTED", "qrcode login is disabled in non-interactive mode", nil)
+			}
+			pAgent, agentErr = p115.QrcodeLogin()
+		}
 	} else if cfg.Auth.Cookies != "" {
 		pAgent, agentErr = p115.NewAgent(cfg.Auth.Cookies)
 	} else {
 		pAgent, agentErr = p115.New()
 	}
 	if agentErr != nil {
-		log.Fatalln(agentErr)
+		return nil, agentErr
 	}
-	return cfg
+	return cfg, nil
 }

@@ -79,6 +79,7 @@ type ConfigSource struct {
 
 // CLIParams captures command-line parameters
 type CLIParams struct {
+	ConfigPath       string
 	Cookies          string
 	RSSPath          string
 	Port             int
@@ -249,7 +250,15 @@ func LoadWithOptions(cliParams CLIParams, options LoadOptions) (*Config, *Config
 	// Step 1: Try to find and load config.toml
 	var tomlConfig *TOMLConfig
 	var tomlPath string
-	if path, found := FindConfigFile(); found {
+	if cliParams.ConfigPath != "" {
+		cfg, err := LoadTOML(cliParams.ConfigPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		tomlConfig = cfg
+		tomlPath = cliParams.ConfigPath
+		source.TOMLPath = cliParams.ConfigPath
+	} else if path, found := FindConfigFile(); found {
 		cfg, err := LoadTOML(path)
 		if err != nil {
 			return nil, nil, err
@@ -273,11 +282,14 @@ func LoadWithOptions(cliParams CLIParams, options LoadOptions) (*Config, *Config
 		tomlConfig = &tomlCopy
 	}
 
-	// Step 2: Load legacy configuration for sections missing in TOML
+	// Step 2: Load legacy configuration for sections missing in TOML.
+	// When an explicit --config path is provided, do NOT fall back to implicit
+	// cwd/home legacy files.
 	legacyConfig := &LegacyConfig{}
+	allowLegacyFallback := cliParams.ConfigPath == ""
 
 	// Load legacy RSS if not in TOML and no CLI override
-	if options.RSS && cliParams.RSSPath == "" && (tomlConfig == nil || len(tomlConfig.RSS) == 0) {
+	if allowLegacyFallback && options.RSS && cliParams.RSSPath == "" && (tomlConfig == nil || len(tomlConfig.RSS) == 0) {
 		rss, err := LoadLegacyRSS()
 		if err != nil {
 			return nil, nil, err
@@ -286,7 +298,7 @@ func LoadWithOptions(cliParams CLIParams, options LoadOptions) (*Config, *Config
 	}
 
 	// Load legacy sites if not in TOML
-	if options.Sites && (tomlConfig == nil || len(tomlConfig.Sites) == 0) {
+	if allowLegacyFallback && options.Sites && (tomlConfig == nil || len(tomlConfig.Sites) == 0) {
 		sites, err := LoadLegacySites()
 		if err != nil {
 			return nil, nil, err
@@ -295,7 +307,7 @@ func LoadWithOptions(cliParams CLIParams, options LoadOptions) (*Config, *Config
 	}
 
 	// Load legacy cookies if not in TOML and no CLI override
-	if options.Auth && cliParams.Cookies == "" && (tomlConfig == nil || (tomlConfig.Auth.Cookies == "" && tomlConfig.Auth.CookiesFile == "")) {
+	if allowLegacyFallback && options.Auth && cliParams.Cookies == "" && (tomlConfig == nil || (tomlConfig.Auth.Cookies == "" && tomlConfig.Auth.CookiesFile == "")) {
 		cookies, cookiesPath, err := LoadLegacyCookies()
 		if err != nil {
 			return nil, nil, err

@@ -11,6 +11,7 @@ import (
 var (
 	RssConfigDict map[string][]RssConfig
 	rssJsonPath   string
+	configPath    string
 )
 
 type RssConfig struct {
@@ -27,14 +28,16 @@ func SetRssJsonPath(p string) {
 	rssJsonPath = p
 }
 
-func ReadRssConfigDict() *map[string][]RssConfig {
-	// Use config.Load() with RSSPath from SetRssJsonPath()
-	cfg, _, err := config.LoadWithOptions(config.CLIParams{RSSPath: rssJsonPath}, config.LoadOptions{RSS: true})
+func SetConfigPath(p string) {
+	configPath = p
+}
+
+func ReadRssConfigDictWithError() (*map[string][]RssConfig, error) {
+	cfg, _, err := config.LoadWithOptions(config.CLIParams{ConfigPath: configPath, RSSPath: rssJsonPath}, config.LoadOptions{RSS: true})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
-	// Convert config.RssConfig to rsssite.RssConfig
 	result := make(map[string][]RssConfig)
 	for site, configs := range cfg.RSS {
 		siteConfigs := make([]RssConfig, len(configs))
@@ -44,8 +47,8 @@ func ReadRssConfigDict() *map[string][]RssConfig {
 				Url:        c.Url,
 				Cid:        c.Cid,
 				SavePath:   c.SavePath,
-			Filter:     c.Filter,
-			Exclude:    c.Exclude,
+				Filter:     c.Filter,
+				Exclude:    c.Exclude,
 				Expiration: c.Expiration,
 			}
 		}
@@ -53,29 +56,49 @@ func ReadRssConfigDict() *map[string][]RssConfig {
 	}
 
 	RssConfigDict = result
-	return &result
+	return &result, nil
 }
 
-func GetRssConfigByURL(url string) *RssConfig {
-	urlObj, err := urlPkg.Parse(url)
+func ReadRssConfigDict() *map[string][]RssConfig {
+	dict, err := ReadRssConfigDictWithError()
 	if err != nil {
 		return nil
 	}
-	ReadRssConfigDict()
-	configs, ok := RssConfigDict[urlObj.Host]
+	return dict
+}
+
+func GetRssConfigByURLWithError(url string) (*RssConfig, error) {
+	urlObj, err := urlPkg.Parse(url)
+	if err != nil {
+		return nil, err
+	}
+	dict, err := ReadRssConfigDictWithError()
+	if err != nil {
+		return nil, err
+	}
+	configs, ok := (*dict)[urlObj.Host]
 	if !ok {
 		return &RssConfig{
 			Url: url,
-		}
+		}, nil
 	}
-	for _, config := range configs {
-		if isSameRSSURL(config.Url, url) {
-			return &config
+	for _, cfg := range configs {
+		if isSameRSSURL(cfg.Url, url) {
+			c := cfg
+			return &c, nil
 		}
 	}
 	return &RssConfig{
 		Url: url,
+	}, nil
+}
+
+func GetRssConfigByURL(url string) *RssConfig {
+	cfg, err := GetRssConfigByURLWithError(url)
+	if err != nil {
+		return nil
 	}
+	return cfg
 }
 
 func isSameRSSURL(left string, right string) bool {

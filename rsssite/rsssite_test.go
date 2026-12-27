@@ -140,12 +140,12 @@ func TestReadRssConfigDictFromUserConfigDir(t *testing.T) {
 func TestCompileFilter(t *testing.T) {
 	t.Parallel()
 	// plain substring rules are not compiled into a regex
-	if re := compileFilter("简体内嵌"); re != nil {
-		t.Errorf("compileFilter(plain) = %v, want nil", re)
+	if re, err := compileFilter("简体内嵌"); err != nil || re != nil {
+		t.Errorf("compileFilter(plain) = (%v, %v), want (nil, nil)", re, err)
 	}
 	// /.../-wrapped rules compile into a regex
-	if re := compileFilter("/简体|1080p/"); re == nil {
-		t.Errorf("compileFilter(/regex/) = nil, want non-nil")
+	if re, err := compileFilter("/简体|1080p/"); err != nil || re == nil {
+		t.Errorf("compileFilter(/regex/) = (%v, %v), want (non-nil, nil)", re, err)
 	}
 }
 
@@ -163,7 +163,10 @@ func TestMatchRule(t *testing.T) {
 		t.Errorf("substring absent should not match")
 	}
 	// regex (whitelist: match to include; blacklist: match to exclude)
-	re := compileFilter("/简体|1080p/")
+	re, err := compileFilter("/简体|1080p/")
+	if err != nil {
+		t.Fatalf("compileFilter(/regex/) unexpected error: %v", err)
+	}
 	if !matchRule("简体内嵌 1080p", "/简体|1080p/", re) {
 		t.Errorf("regex match should return true")
 	}

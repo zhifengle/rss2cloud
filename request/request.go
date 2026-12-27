@@ -22,6 +22,30 @@ var (
 	clientMapMu   sync.RWMutex
 )
 
+// ApplyConfig updates proxy and per-site HTTP headers from an explicitly loaded
+// configuration and resets cached HTTP clients so subsequent requests use it.
+func ApplyConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	nextSites := make(NodeSiteConfig, len(cfg.Sites))
+	for host, site := range cfg.Sites {
+		headers := make(map[string]string, len(site.Headers))
+		for k, v := range site.Headers {
+			headers[k] = v
+		}
+		nextSites[host] = SiteConfig{
+			HttpsAgent: site.HttpsAgent,
+			Headers:    headers,
+		}
+	}
+	clientMapMu.Lock()
+	ReqSiteConfig = nextSites
+	proxyURL = cfg.Proxy.HTTP
+	clientMap = make(map[string]*http.Client)
+	clientMapMu.Unlock()
+}
+
 // getProxyURL loads the proxy URL from configuration
 func getProxyURL() string {
 	cfg, _, err := config.LoadWithOptions(config.CLIParams{}, config.LoadOptions{})
@@ -120,7 +144,9 @@ func Request(method, url string, body io.Reader, headers map[string]string) (*ht
 	}
 	req.Header.Set("User-Agent", ua)
 
+	clientMapMu.RLock()
 	curConfig, ok := ReqSiteConfig[req.URL.Host]
+	clientMapMu.RUnlock()
 	if ok {
 		if curConfig.Headers != nil {
 			for k, v := range curConfig.Headers {

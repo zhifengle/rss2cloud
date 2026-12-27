@@ -1,15 +1,18 @@
 package p115
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/deadblue/elevengo"
 	"github.com/deadblue/elevengo/option"
+	"github.com/zhifengle/rss2cloud/cloudfs"
 	"github.com/zhifengle/rss2cloud/config"
 	"github.com/zhifengle/rss2cloud/request"
 	"github.com/zhifengle/rss2cloud/rsssite"
@@ -22,6 +25,8 @@ var chunkDelay = 2
 var cooldownMinMs uint
 var cooldownMaxMs uint
 var databasePath = "db.sqlite"
+var configPath = ""
+var cookiesSavePath = ""
 
 type Option struct {
 	DisableCache  bool
@@ -30,6 +35,8 @@ type Option struct {
 	CooldownMinMs int
 	CooldownMaxMs int
 	DatabasePath  string
+	ConfigPath    string
+	CookiesPath   string
 }
 
 func SetOption(opt Option) {
@@ -59,6 +66,8 @@ func SetOption(opt Option) {
 	if opt.DatabasePath != "" {
 		databasePath = opt.DatabasePath
 	}
+	configPath = opt.ConfigPath
+	cookiesSavePath = opt.CookiesPath
 }
 
 type Agent struct {
@@ -99,7 +108,7 @@ func New() (*Agent, error) {
 		}
 		return agent, nil
 	}
-	return nil, errors.New(".cookies is empty or not exist")
+	return nil, fmt.Errorf("%w: cookies are empty or not configured", cloudfs.ErrAuthRequired)
 }
 
 func NewAgentByQrcode() (*Agent, error) {
@@ -140,7 +149,7 @@ func NewAgent(cookies string) (*Agent, error) {
 		KID: cookiesMap["KID"],
 	})
 	if err != nil {
-		return nil, err
+		return nil, NormalizeError(err)
 	}
 	storeInstance, err := store.NewWithPath(databasePath)
 	if err != nil {
@@ -159,46 +168,110 @@ func chunkBy[T any](items []T, chunkSize int) (chunks [][]T) {
 	return append(chunks, items)
 }
 
-func (ag *Agent) addCloudTasks(magnetItems []rsssite.MagnetItem, config *rsssite.RssConfig) {
+// MagnetSubmitResult summarises a manual magnet submission.
+type MagnetSubmitResult struct {
+	Requested int      `json:"requested"`
+	Submitted int      `json:"submitted"`
+	Rejected  int      `json:"rejected"`
+	Hashes    []string `json:"hashes"`
+	TargetCID string   `json:"target_cid,omitempty"`
+	SavePath  string   `json:"savepath,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
+}
+
+// FeedRunSummary summarises a single RSS feed execution.
+type FeedRunSummary struct {
+	Name          string   `json:"name"`
+	URL           string   `json:"url"`
+	Fetched       int      `json:"fetched"`
+	Filtered      int      `json:"filtered"`
+	SkippedCached int      `json:"skipped_cached"`
+	Submitted     int      `json:"submitted"`
+	Rejected      int      `json:"rejected"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+// RssRunResult summarises one or more RSS feed executions.
+type RssRunResult struct {
+	Feeds       []FeedRunSummary `json:"feeds"`
+	TotalFeeds  int              `json:"total_feeds"`
+	FailedFeeds int              `json:"failed_feeds"`
+}
+
+func (ag *Agent) offlineAddURLWithThrottle(urls []string, opts *option.OfflineAddOptions) ([]string, error) {
+	var hashes []string
+	err := defaultThrottle.DoWithRetry(context.Background(), "offline.add", defaultMaxRetryAttempts, defaultMaxInlineWaitMs*time.Millisecond, nil, func() error {
+		h, callErr := ag.Agent.OfflineAddUrl(urls, opts)
+		if callErr != nil {
+			return callErr
+		}
+		hashes = h
+		return nil
+	})
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return hashes, nil
+}
+
+func (ag *Agent) addCloudTasksWithSummary(magnetItems []rsssite.MagnetItem, cfg *rsssite.RssConfig) (FeedRunSummary, error) {
+	summary := FeedRunSummary{
+		Name: cfg.Name,
+		URL:  cfg.Url,
+	}
 	emptyNum := 0
 	filterdItems := make([]rsssite.MagnetItem, 0)
 	for _, item := range magnetItems {
 		if item.Magnet == "" {
-			emptyNum += 1
+			emptyNum++
+			summary.Rejected++
 			continue
 		}
 		if disableCache || !ag.StoreInstance.HasItem(item.Magnet) {
 			filterdItems = append(filterdItems, item)
+		} else {
+			summary.SkippedCached++
 		}
 	}
 	if emptyNum != 0 {
-		log.Printf("[warning] [%s] has %d empty task\n", config.Name, emptyNum)
+		log.Printf("[warning] [%s] has %d empty task\n", cfg.Name, emptyNum)
 	}
 	if len(filterdItems) == 0 {
-		log.Printf("[%s] has 0 task\n", config.Name)
-		return
+		log.Printf("[%s] has 0 task\n", cfg.Name)
+		return summary, nil
 	}
-	for i, items := range chunkBy(filterdItems, defaultChunkSize) {
-		urls := make([]string, 0)
+	chunks := chunkBy(filterdItems, defaultChunkSize)
+	for i, items := range chunks {
+		urls := make([]string, 0, len(items))
 		for _, item := range items {
 			urls = append(urls, item.Magnet)
 		}
-		hashes, err := ag.Agent.OfflineAddUrl(urls, &option.OfflineAddOptions{SaveDirId: config.Cid, SavePath: config.SavePath})
+		hashes, err := ag.offlineAddURLWithThrottle(urls, &option.OfflineAddOptions{SaveDirId: cfg.Cid, SavePath: cfg.SavePath})
 		if err != nil {
 			log.Printf("Add offline error: %s\n", err)
-			return
+			summary.Errors = append(summary.Errors, err.Error())
+			return summary, err
 		}
 		successfulItems, successfulHashes := successfulMagnetItems(items, hashes, func(item rsssite.MagnetItem) {
-			log.Printf("[warning] [%s] offline task was not accepted: %s\n", config.Name, item.Title)
+			summary.Rejected++
+			log.Printf("[warning] [%s] offline task was not accepted: %s\n", cfg.Name, item.Title)
 		})
-		log.Printf("[%s] [%s] add %d/%d tasks\n", config.Name, config.Url, len(successfulItems), len(urls))
-		if err := ag.StoreInstance.SaveMagnetItems(successfulItems, config.Name, config.Url, successfulHashes); err != nil {
+		summary.Submitted += len(successfulItems)
+		log.Printf("[%s] [%s] add %d/%d tasks\n", cfg.Name, cfg.Url, len(successfulItems), len(urls))
+		if err := ag.StoreInstance.SaveMagnetItems(successfulItems, cfg.Name, cfg.Url, successfulHashes); err != nil {
 			log.Printf("Save magnet items error: %s\n", err)
+			summary.Errors = append(summary.Errors, err.Error())
+			return summary, err
 		}
-		if i != len(filterdItems)/defaultChunkSize {
+		if i != len(chunks)-1 {
 			time.Sleep(time.Second * time.Duration(chunkDelay))
 		}
 	}
+	return summary, nil
+}
+
+func (ag *Agent) addCloudTasks(magnetItems []rsssite.MagnetItem, config *rsssite.RssConfig) {
+	_, _ = ag.addCloudTasksWithSummary(magnetItems, config)
 }
 
 func successfulMagnetItems(items []rsssite.MagnetItem, hashes []string, rejected func(rsssite.MagnetItem)) ([]rsssite.MagnetItem, []string) {
@@ -217,61 +290,151 @@ func successfulMagnetItems(items []rsssite.MagnetItem, hashes []string, rejected
 	return successfulItems, successfulHashes
 }
 
-func (ag *Agent) AddRssUrlTask(url string) {
-	config := rsssite.GetRssConfigByURL(url)
-	if config == nil {
-		pwd := os.Getenv("PWD")
-		log.Printf("config not found: %s for url: %s\n", pwd, url)
-		return
+func (ag *Agent) AddRssUrlTaskWithResult(url string) (RssRunResult, error) {
+	cfg, err := rsssite.GetRssConfigByURLWithError(url)
+	if err != nil {
+		return RssRunResult{TotalFeeds: 1, FailedFeeds: 1}, err
 	}
-	magnetItems := rsssite.GetMagnetItemList(config)
-	ag.addCloudTasks(magnetItems, config)
+	listRes, err := rsssite.GetMagnetItemListWithError(cfg)
+	if err != nil {
+		summary := FeedRunSummary{
+			Name:   cfg.Name,
+			URL:    cfg.Url,
+			Errors: []string{err.Error()},
+		}
+		return RssRunResult{
+			Feeds:       []FeedRunSummary{summary},
+			TotalFeeds:  1,
+			FailedFeeds: 1,
+		}, err
+	}
+	summary, addErr := ag.addCloudTasksWithSummary(listRes.Items, cfg)
+	summary.Fetched = listRes.Fetched
+	summary.Filtered = listRes.Filtered
+	res := RssRunResult{
+		Feeds:      []FeedRunSummary{summary},
+		TotalFeeds: 1,
+	}
+	if addErr != nil {
+		res.FailedFeeds = 1
+		return res, addErr
+	}
+	return res, nil
 }
 
-func (ag *Agent) ExecuteAllRssTask() {
-	rssDict := rsssite.ReadRssConfigDict()
-	if rssDict == nil {
-		pwd := os.Getenv("PWD")
-		log.Printf("rss config not found: %s\n", pwd)
-		return
+func (ag *Agent) AddRssUrlTask(url string) {
+	_, _ = ag.AddRssUrlTaskWithResult(url)
+}
+
+func (ag *Agent) ExecuteAllRssTaskWithResult() (RssRunResult, error) {
+	rssDict, err := rsssite.ReadRssConfigDictWithError()
+	if err != nil {
+		return RssRunResult{}, err
 	}
-	for _, configs := range *rssDict {
-		for i, config := range configs {
-			magnetItems := rsssite.GetMagnetItemList(&config)
-			ag.addCloudTasks(magnetItems, &config)
+	hosts := make([]string, 0, len(*rssDict))
+	for host := range *rssDict {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+
+	var (
+		res      RssRunResult
+		firstErr error
+	)
+	for _, host := range hosts {
+		configs := (*rssDict)[host]
+		for i, cfg := range configs {
+			cfgCopy := cfg
+			res.TotalFeeds++
+			listRes, listErr := rsssite.GetMagnetItemListWithError(&cfgCopy)
+			if listErr != nil {
+				summary := FeedRunSummary{
+					Name:   cfgCopy.Name,
+					URL:    cfgCopy.Url,
+					Errors: []string{listErr.Error()},
+				}
+				res.Feeds = append(res.Feeds, summary)
+				res.FailedFeeds++
+				if firstErr == nil {
+					firstErr = listErr
+				}
+				continue
+			}
+			summary, addErr := ag.addCloudTasksWithSummary(listRes.Items, &cfgCopy)
+			summary.Fetched = listRes.Fetched
+			summary.Filtered = listRes.Filtered
+			res.Feeds = append(res.Feeds, summary)
+			if addErr != nil {
+				res.FailedFeeds++
+				if firstErr == nil {
+					firstErr = addErr
+				}
+			}
 			if i != len(configs)-1 {
 				time.Sleep(time.Second * time.Duration(chunkDelay))
 			}
 		}
 	}
+	return res, firstErr
 }
 
-func (ag *Agent) AddMagnetTask(magnets []string, cid string, savepath string) {
-	for i, urls := range chunkBy(magnets, defaultChunkSize) {
-		_, err := ag.Agent.OfflineAddUrl(urls, &option.OfflineAddOptions{SaveDirId: cid, SavePath: savepath})
+func (ag *Agent) ExecuteAllRssTask() {
+	_, _ = ag.ExecuteAllRssTaskWithResult()
+}
+
+func (ag *Agent) AddMagnetTaskWithResult(magnets []string, cid string, savepath string) (MagnetSubmitResult, error) {
+	res := MagnetSubmitResult{
+		Requested: len(magnets),
+		Hashes:    []string{},
+		TargetCID: cid,
+		SavePath:  savepath,
+	}
+	if len(magnets) == 0 {
+		return res, fmt.Errorf("%w: magnets is empty", cloudfs.ErrInvalidName)
+	}
+	chunks := chunkBy(magnets, defaultChunkSize)
+	for i, urls := range chunks {
+		hashes, err := ag.offlineAddURLWithThrottle(urls, &option.OfflineAddOptions{SaveDirId: cid, SavePath: savepath})
 		if err != nil {
 			log.Printf("Add offline error: %s\n", err)
-			return
+			res.Errors = append(res.Errors, err.Error())
+			res.Rejected += len(magnets) - res.Submitted - res.Rejected
+			return res, err
 		}
-		log.Printf("[magnet] add %d tasks\n", len(urls))
-		if i != len(magnets)/defaultChunkSize {
+		for idx := range urls {
+			if idx < len(hashes) && hashes[idx] != "" {
+				res.Submitted++
+				res.Hashes = append(res.Hashes, hashes[idx])
+			} else {
+				res.Rejected++
+			}
+		}
+		log.Printf("[magnet] add %d/%d tasks\n", res.Submitted, len(magnets))
+		if i != len(chunks)-1 {
 			time.Sleep(time.Second * time.Duration(chunkDelay))
 		}
 	}
-}
-func (ag *Agent) OfflineClear(num int) (err error) {
-	flag := elevengo.OfflineClearFlag(num)
-	return ag.Agent.OfflineClear(flag)
+	return res, nil
 }
 
-// ListOfflineTasks returns current offline downloading tasks from 115.
-// A positive limit stops remote pagination as soon as enough matching tasks
-// have been collected. A nil include function matches every task.
-func (ag *Agent) ListOfflineTasks(limit int, include func(*elevengo.OfflineTask) bool) ([]elevengo.OfflineTask, error) {
+func (ag *Agent) AddMagnetTask(magnets []string, cid string, savepath string) {
+	_, _ = ag.AddMagnetTaskWithResult(magnets, cid, savepath)
+}
+
+func (ag *Agent) OfflineClear(num int) (err error) {
+	flag := elevengo.OfflineClearFlag(num)
+	return NormalizeError(ag.Agent.OfflineClear(flag))
+}
+
+// ListOfflineTasksWithMeta returns current offline downloading tasks from 115
+// along with the total upstream task count and whether collection stopped early
+// due to limit.
+func (ag *Agent) ListOfflineTasksWithMeta(limit int, include func(*elevengo.OfflineTask) bool) ([]elevengo.OfflineTask, int, bool, error) {
 	it, err := ag.Agent.OfflineIterate()
 	if err != nil {
-		return nil, err
+		return nil, 0, false, NormalizeError(err)
 	}
+	total := it.Count()
 	var tasks []elevengo.OfflineTask
 	seen := 0
 	for _, t := range it.Items() {
@@ -281,13 +444,22 @@ func (ag *Agent) ListOfflineTasks(limit int, include func(*elevengo.OfflineTask)
 		}
 		tasks = append(tasks, *t)
 		if limit > 0 && len(tasks) >= limit {
-			return tasks, nil
+			truncated := seen < total
+			return tasks, total, truncated, nil
 		}
 	}
-	if seen < it.Count() {
-		return nil, fmt.Errorf("offline task listing stopped early: received %d of %d tasks", seen, it.Count())
+	if seen < total {
+		return nil, total, false, fmt.Errorf("offline task listing stopped early: received %d of %d tasks", seen, total)
 	}
-	return tasks, nil
+	return tasks, total, false, nil
+}
+
+// ListOfflineTasks returns current offline downloading tasks from 115.
+// A positive limit stops remote pagination as soon as enough matching tasks
+// have been collected. A nil include function matches every task.
+func (ag *Agent) ListOfflineTasks(limit int, include func(*elevengo.OfflineTask) bool) ([]elevengo.OfflineTask, error) {
+	tasks, _, _, err := ag.ListOfflineTasksWithMeta(limit, include)
+	return tasks, err
 }
 
 func SaveCookies(agent *elevengo.Agent) {
@@ -311,7 +483,7 @@ func LoadCookies() string {
 }
 
 func LoadCookiesWithError() (string, error) {
-	cfg, _, err := config.LoadWithOptions(config.CLIParams{}, config.LoadOptions{Auth: true})
+	cfg, _, err := config.LoadWithOptions(config.CLIParams{ConfigPath: configPath}, config.LoadOptions{Auth: true})
 	if err != nil {
 		return "", err
 	}
@@ -319,9 +491,12 @@ func LoadCookiesWithError() (string, error) {
 }
 
 // determineCookieSavePath determines where to save cookies based on configuration source
-// Priority: original file > TOML cookies_file > current directory .cookies
+// Priority: explicit CookiesPath > original file > TOML cookies_file > current directory .cookies
 func determineCookieSavePath() string {
-	_, source, err := config.LoadWithOptions(config.CLIParams{}, config.LoadOptions{Auth: true})
+	if cookiesSavePath != "" {
+		return cookiesSavePath
+	}
+	_, source, err := config.LoadWithOptions(config.CLIParams{ConfigPath: configPath}, config.LoadOptions{Auth: true})
 	if err != nil {
 		// Fallback to current directory if config loading fails
 		return config.ExistingCookiePathOrDefault()

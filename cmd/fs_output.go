@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/zhifengle/rss2cloud/cloudfs"
 )
@@ -30,40 +28,12 @@ func toEntryJSON(e cloudfs.Entry) entryJSON {
 	}
 }
 
-// printEntry prints a single entry in the active output format.
-// For shell output, use fprintEntry(out, e) directly.
-func printEntry(e cloudfs.Entry) {
-	if fsJSON {
-		printJSON(toEntryJSON(e))
-		return
+func toEntriesJSON(entries []cloudfs.Entry) []entryJSON {
+	out := make([]entryJSON, len(entries))
+	for i, e := range entries {
+		out[i] = toEntryJSON(e)
 	}
-	fprintEntry(os.Stdout, e)
-}
-
-// printEntries prints a slice of entries.
-// For shell output, use fprintEntries(out, entries) directly.
-func printEntries(entries []cloudfs.Entry) {
-	if fsJSON {
-		out := make([]entryJSON, len(entries))
-		for i, e := range entries {
-			out[i] = toEntryJSON(e)
-		}
-		printJSON(out)
-		return
-	}
-	fprintEntries(os.Stdout, entries)
-}
-
-// printJSON marshals v to stdout as indented JSON.
-func printJSON(v any) {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	enc.Encode(v) //nolint:errcheck
-}
-
-// printFsError writes a user-friendly error message to stderr.
-func printFsError(err error) {
-	fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	return out
 }
 
 // fprintEntry writes a single entry to out for shared one-shot and shell output.

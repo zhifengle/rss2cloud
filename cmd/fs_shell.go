@@ -26,14 +26,19 @@ Use --list-cache-ttl on the parent fs command to tune freshness, for example:
 		"rss2cloud fs --list-cache-ttl 5s shell\n" +
 		"rss2cloud fs --list-cache-ttl 0 shell",
 	Args: cobra.NoArgs,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if globalNonInteractive {
+			return errNonInteractiveShell
+		}
 		if err := requireInteractiveTerminal(os.Stdin); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
-			return
+			return err
 		}
 
 		ctx := context.Background()
-		session := initShellSession(ctx, cmd)
+		session, err := initShellSession(ctx, cmd)
+		if err != nil {
+			return err
+		}
 
 		// Restore last cwd from persisted state (only if --cwd was not given).
 		if fsCwd == "" {
@@ -46,24 +51,24 @@ Use --list-cache-ttl on the parent fs command to tune freshness, for example:
 			}
 		}
 
-		if err := printShellOutput(os.Stdout, fmt.Sprintf("%s shell - type 'help' for commands, 'exit' to quit", session.Provider())); err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return
+		if err := printShellOutput(outWriter(), fmt.Sprintf("%s shell - type 'help' for commands, 'exit' to quit", session.Provider())); err != nil {
+			return err
 		}
 
-		if err := runShellLoop(ctx, session, os.Stdout, fsHistoryFile); err != nil {
-			if !errors.Is(err, errNonInteractiveShell) {
-				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		if err := runShellLoop(ctx, session, outWriter(), fsHistoryFile); err != nil {
+			if errors.Is(err, errNonInteractiveShell) {
+				return err
 			}
-			return
+			return err
 		}
 
 		// Persist state on exit.
 		if err := saveShellState(shellStateFile, shellPersistedState{
 			LastCwd: session.Pwd(),
 		}); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save shell state to %s: %v\n", shellStateFile, err)
+			fmt.Fprintf(errWriter(), "warning: could not save shell state to %s: %v\n", shellStateFile, err)
 		}
+		return nil
 	},
 }
 

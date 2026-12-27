@@ -505,9 +505,9 @@ func TestFsShellRunRejectsNonInteractiveBeforeInitSession(t *testing.T) {
 	}()
 
 	called := false
-	initShellSession = func(ctx context.Context, cmd *cobra.Command) *cloudfs.Session {
+	initShellSession = func(ctx context.Context, cmd *cobra.Command) (*cloudfs.Session, error) {
 		called = true
-		return nil
+		return nil, nil
 	}
 
 	f, err := os.CreateTemp("", "not-tty")
@@ -534,7 +534,10 @@ func TestFsShellRunRejectsNonInteractiveBeforeInitSession(t *testing.T) {
 	os.Stdin = in
 	fsCwd = ""
 
-	fsShellCmd.Run(fsShellCmd, nil)
+	err = fsShellCmd.RunE(fsShellCmd, nil)
+	if !errors.Is(err, errNonInteractiveShell) {
+		t.Fatalf("expected errNonInteractiveShell, got %v", err)
+	}
 	if called {
 		t.Fatal("expected non-interactive shell to return before session init")
 	}

@@ -3,8 +3,6 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"log"
-	"os"
 	"regexp"
 	"strings"
 
@@ -12,6 +10,39 @@ import (
 	"github.com/rivo/uniseg"
 	"github.com/spf13/cobra"
 )
+
+type taskItemJSON struct {
+	InfoHash   string  `json:"info_hash"`
+	Name       string  `json:"name"`
+	Size       int64   `json:"size"`
+	Status     int     `json:"status"`
+	StatusText string  `json:"status_text"`
+	Percent    float64 `json:"percent"`
+	URL        string  `json:"url"`
+	FileID     string  `json:"file_id,omitempty"`
+}
+
+func toTaskItemJSON(t elevengo.OfflineTask) taskItemJSON {
+	return taskItemJSON{
+		InfoHash:   t.InfoHash,
+		Name:       t.Name,
+		Size:       t.Size,
+		Status:     t.Status,
+		StatusText: offlineStatusText(&t),
+		Percent:    t.Percent,
+		URL:        t.Url,
+		FileID:     t.FileId,
+	}
+}
+
+func validateTaskStatus(status string) error {
+	switch status {
+	case "", "all", "done", "failed", "running":
+		return nil
+	default:
+		return newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid --status %q: must be one of all|done|failed|running", status), nil)
+	}
+}
 
 var (
 	taskLimit    int
@@ -38,19 +69,38 @@ var compactTaskNameTags = map[string]bool{
 var taskCmd = &cobra.Command{
 	Use:   "task",
 	Short: "List live offline download tasks from 115",
-	Run: func(cmd *cobra.Command, args []string) {
-		initAgent(cmd)
-		tasks, err := pAgent.ListOfflineTasks(taskLimit, func(t *elevengo.OfflineTask) bool {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := validateTaskStatus(taskStatus); err != nil {
+			return err
+		}
+		if _, err := initAgent(cmd); err != nil {
+			return err
+		}
+		tasks, total, truncated, err := pAgent.ListOfflineTasksWithMeta(taskLimit, func(t *elevengo.OfflineTask) bool {
 			return offlineTaskMatchesStatus(t, taskStatus)
 		})
 		if err != nil {
-			log.Fatalln(err)
+			return err
+		}
+		if globalJSON {
+			items := make([]taskItemJSON, len(tasks))
+			for i := range tasks {
+				items[i] = toTaskItemJSON(tasks[i])
+			}
+			writeJSONSuccess(cmd, map[string]any{
+				"count":     len(items),
+				"total":     total,
+				"truncated": truncated,
+				"items":     items,
+			})
+			return nil
 		}
 		if len(tasks) == 0 {
-			fmt.Println("no offline tasks")
-			return
+			fmt.Fprintln(outWriter(), "no offline tasks")
+			return nil
 		}
-		printOfflineTasks(os.Stdout, tasks, taskFullName)
+		printOfflineTasks(outWriter(), tasks, taskFullName)
+		return nil
 	},
 }
 

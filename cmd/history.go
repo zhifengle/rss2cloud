@@ -3,15 +3,34 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"log"
-	"os"
 	"strconv"
+	"time"
 
 	"github.com/rivo/uniseg"
 	"github.com/spf13/cobra"
 	"github.com/zhifengle/rss2cloud/config"
 	"github.com/zhifengle/rss2cloud/store"
 )
+
+type historyItemJSON struct {
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	ConfigName string `json:"config_name,omitempty"`
+	ConfigURL  string `json:"config_url,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	TaskHash   string `json:"task_hash,omitempty"`
+}
+
+func toHistoryItemJSON(h store.HistoryItem) historyItemJSON {
+	return historyItemJSON{
+		ID:         h.ID,
+		Title:      h.Title,
+		ConfigName: h.ConfigName,
+		ConfigURL:  h.ConfigUrl,
+		CreatedAt:  h.CreatedAt.Format(time.RFC3339),
+		TaskHash:   h.TaskHash,
+	}
+}
 
 var (
 	historyLimit    int
@@ -24,27 +43,41 @@ const historyFeedWidth = 16
 var historyCmd = &cobra.Command{
 	Use:   "history",
 	Short: "List offline submission history from the local database",
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		cliParams := buildCLIParams(cmd)
 		cfg, _, err := config.LoadWithOptions(cliParams, config.LoadOptions{})
 		if err != nil {
-			log.Fatalln(err)
+			return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
 		}
 		st, err := store.NewWithPath(cfg.Database.Path)
 		if err != nil {
-			log.Fatalln(err)
+			return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", err.Error(), err)
 		}
 		defer st.Close()
 
-		items, err := st.ListHistory(historyLimit, historyName)
+		items, total, truncated, err := st.ListHistoryWithMeta(historyLimit, historyName)
 		if err != nil {
-			log.Fatalln(err)
+			return err
+		}
+		if globalJSON {
+			out := make([]historyItemJSON, len(items))
+			for i := range items {
+				out[i] = toHistoryItemJSON(items[i])
+			}
+			writeJSONSuccess(cmd, map[string]any{
+				"count":     len(out),
+				"total":     total,
+				"truncated": truncated,
+				"items":     out,
+			})
+			return nil
 		}
 		if len(items) == 0 {
-			fmt.Println("no history records")
-			return
+			fmt.Fprintln(outWriter(), "no history records")
+			return nil
 		}
-		printHistoryItems(os.Stdout, items, historyFullName)
+		printHistoryItems(outWriter(), items, historyFullName)
+		return nil
 	},
 }
 

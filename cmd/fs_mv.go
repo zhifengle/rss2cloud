@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -12,24 +11,32 @@ var fsMvCmd = &cobra.Command{
 	Use:   "mv <src...> <target-dir>",
 	Short: "Move objects into a target directory",
 	Args:  cobra.MinimumNArgs(2),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
+		}
 
 		targetDir := args[len(args)-1]
 		sources := args[:len(args)-1]
 
 		entries, err := session.Mv(ctx, targetDir, sources...)
 		if err != nil {
-			printFsError(err)
-			os.Exit(1)
+			return err
 		}
-		if fsJSON {
-			printEntries(entries)
-		} else {
-			for _, e := range entries {
-				fmt.Printf("moved: %s\n", e.Name)
-			}
+		if globalJSON {
+			items := toEntriesJSON(entries)
+			writeJSONSuccess(cmd, map[string]any{
+				"target": targetDir,
+				"count":  len(items),
+				"moved":  items,
+			})
+			return nil
 		}
+		for _, e := range entries {
+			fmt.Fprintf(outWriter(), "moved: %s\n", e.Name)
+		}
+		return nil
 	},
 }

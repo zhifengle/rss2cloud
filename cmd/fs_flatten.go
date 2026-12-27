@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/zhifengle/rss2cloud/cloudfs"
@@ -18,44 +17,59 @@ var fsFlattenCmd = &cobra.Command{
 	Use:   "flatten <dir>",
 	Short: "Flatten descendant files into the target directory",
 	Args:  cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
-		session := initFsSession(ctx, cmd)
+		session, err := initFsSession(ctx, cmd)
+		if err != nil {
+			return err
+		}
 
 		result, err := session.Flatten(ctx, args[0], cloudfs.FlattenOptions{
 			DryRun:        fsFlattenDryRun,
 			KeepEmptyDirs: fsFlattenKeepEmptyDirs,
 		})
 		if err != nil {
-			printFsError(err)
-			os.Exit(1)
+			if len(result.Moved) > 0 || len(result.RemovedDirs) > 0 {
+				return withPartialDetails(err, map[string]any{
+					"moved":        toEntriesJSON(result.Moved),
+					"removed_dirs": toEntriesJSON(result.RemovedDirs),
+				})
+			}
+			return err
 		}
 
-		if fsJSON {
-			printJSON(map[string]any{
+		if globalJSON {
+			plannedMoves := make([]entryJSON, len(result.PlannedMoves))
+			for i, m := range result.PlannedMoves {
+				plannedMoves[i] = toEntryJSON(m.Source)
+			}
+			writeJSONSuccess(cmd, map[string]any{
 				"target":           toEntryJSON(result.Target),
-				"planned_moves":    len(result.PlannedMoves),
-				"planned_removals": len(result.PlannedRemovals),
-				"moved":            len(result.Moved),
-				"removed_dirs":     len(result.RemovedDirs),
+				"planned_moves":    plannedMoves,
+				"planned_removals": toEntriesJSON(result.PlannedRemovals),
+				"moved":            toEntriesJSON(result.Moved),
+				"removed_dirs":     toEntriesJSON(result.RemovedDirs),
 				"dry_run":          fsFlattenDryRun,
 				"keep_empty_dirs":  fsFlattenKeepEmptyDirs,
 			})
-			return
+			return nil
 		}
 
 		if fsFlattenDryRun {
-			fmt.Printf(
+			fmt.Fprintf(
+				outWriter(),
 				"flatten plan for %s: %d move(s), %d directory removal(s)\n",
 				args[0], len(result.PlannedMoves), len(result.PlannedRemovals),
 			)
-			return
+			return nil
 		}
 
-		fmt.Printf(
+		fmt.Fprintf(
+			outWriter(),
 			"flattened %s: moved %d file(s), removed %d directory(s)\n",
 			args[0], len(result.Moved), len(result.RemovedDirs),
 		)
+		return nil
 	},
 }
 
