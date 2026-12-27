@@ -4,7 +4,7 @@
 
 `rss2cloud` 是一个将 RSS 订阅条目转换为 115 网盘离线任务的 Go 命令行工具，同时提供一个简易 HTTP 服务接口用于批量提交磁力链接。
 
-项目当前包含两条并行演进的能力线：
+项目当前包含三条并行演进的能力线：
 
 1. 从 RSS 订阅源提取磁力链接并提交到 115。
 2. 接收外部传入的 magnet/ed2k/http 链接并提交到 115。
@@ -42,6 +42,7 @@
 - Server 模式下输出：
   - 服务启动端口
   - 收到退出信号后的优雅关闭信息
+- 全局 `--json` 模式下，所有 CLI 命令（不仅是 `fs`）输出统一 JSON Envelope（`cmd/output.go`），诊断日志写入 stderr，退出码为 `0–6`。
 - `fs` 一次性命令输出：
   - 当前目录
   - 目录列表
@@ -70,7 +71,7 @@
 执行 `rss2cloud` 后：
 
 1. 初始化 115 Agent。
-2. 读取 `rss.json`。
+2. 读取统一配置（优先 `config.toml`，兼容回退 `rss.json` / `node-site-config.json`）。
 3. 遍历所有 RSS 配置。
 4. 拉取订阅、过滤条目、提取 magnet。
 5. 查重后批量提交到 115。
@@ -94,7 +95,7 @@
 1. 初始化 115 Agent。
 2. 启动 HTTP 服务，默认监听 `:8115`。
 3. 暴露 `POST /add` 接口。
-4. 将请求中的任务列表直接转交给 `Agent.AddMagnetTask()`。
+4. 将请求中的任务列表直接转交给 `Agent.AddMagnetTaskWithResult()`。
 
 这一路径不会经过 RSS 抓取模块，但仍共享同一个 115 Agent 和本地数据库句柄。
 
@@ -125,7 +126,7 @@
 
 ## 4. 模块划分
 
-当前代码可以理解为 7 个层次清晰但耦合度不低的模块。
+当前代码可以理解为 9 个层次清晰但耦合度不低的模块。
 
 ### 4.1 入口层
 
@@ -174,7 +175,7 @@
     - 应用过滤规则
     - 将 feed item 转换为 `MagnetItem`
 - `rsssite/rssconfig.go`
-  - 读取 `rss.json`
+  - 读取 RSS 配置（优先 `config.toml` 的 `[[rss]]`，兼容回退 `rss.json`）
   - 按 URL 查找配置
 - `rsssite/*.go`
   - 面向不同站点的适配器：
@@ -183,6 +184,7 @@
     - `dmhy.go`
     - `acgnx.go`
     - `rsshub.go`
+    - `anibt.go`
 
 这里采用了一个很轻量的“站点适配器”模式：不同网站实现统一的 `MagnetSite` 接口，从各自 RSS 条目的不同字段中提取 magnet。
 
@@ -215,6 +217,20 @@
   - 负责启动 HTTP 服务。
   - 当前接口很薄，只是把外部请求转发给 `p115.Agent`。
 
+### 4.8 输出契约与错误映射层
+
+- `cmd/output.go`
+  - 全局 `--json`（适用于所有命令，而不仅是 `fs`）启用后，stdout 只输出统一 JSON Envelope：`{ "ok", "command", "data" }` 或 `{ "ok", "command", "error": { "code", "message", "retryable", "retry_after_ms", "details" } }`。
+  - 诊断日志统一写入 stderr；退出码 `0–6` 分别表示成功、通用错误、参数/配置错误、认证错误、目标冲突、限流、安全验证挑战。
+  - 批量或复合命令部分成功时，通过 `error.details.partial` 返回已生效条目与失败点。
+
+### 4.9 自适应限流层
+
+- `p115/throttle.go`
+  - 在 SDK 层 `WithCooldown` 与操作层 `RateLimitedDriver` 之上实现进程内自适应退避：区分全局桶与操作类桶，命中限流或瞬态 WAF 超时后按指数退避并叠加 ±25% jitter，连续成功时逐步清零 strike 计数。
+- `p115/errors.go`
+  - 将上游错误归一化为稳定错误（包括 `SecurityVerificationError` / 退出码 `6`、`RateLimitError` / 退出码 `5` 与 `retry_after_ms`），供 CLI 统一映射。
+
 ## 5. 核心数据流
 
 ### 5.1 RSS 到 115 的主流程
@@ -222,10 +238,10 @@
 ```text
 CLI / 定时任务
   -> cmd.Execute
-  -> p115.initAgent
-  -> p115.Agent.ExecuteAllRssTask
-  -> rsssite.ReadRssConfigDict
-  -> rsssite.GetMagnetItemList
+  -> cmd.initAgent
+  -> p115.Agent.ExecuteAllRssTaskWithResult
+  -> rsssite.ReadRssConfigDictWithError
+  -> rsssite.GetMagnetItemListWithError
   -> request.Get / gofeed.ParseString
   -> 站点适配器提取 magnet
   -> store.HasItem 查重
@@ -238,7 +254,7 @@ CLI / 定时任务
 ```text
 HTTP POST /add
   -> server.handleAddTask
-  -> p115.Agent.AddMagnetTask
+  -> p115.Agent.AddMagnetTaskWithResult
   -> elevengo.Agent.OfflineAddUrl
 ```
 
@@ -246,7 +262,8 @@ HTTP POST /add
 
 ```text
 启动
-  -> 读取命令行 cookies / .cookies / 二维码登录
+  -> cmd.initAgent 加载统一配置（`config.toml`，回退传统配置）与命令行 cookies
+  -> 读取 cookies / 二维码登录
   -> p115.NewAgent / p115.QrcodeLogin
   -> elevengo.CredentialImport 或 QrcodeStart + QrcodePoll
   -> 成功后缓存到 .cookies
@@ -267,9 +284,25 @@ CLI / shell
 
 ## 6. 关键配置与状态
 
-### 6.1 `rss.json`
+### 6.1 `config.toml`（统一主配置）
 
-职责：定义每个 RSS 订阅的抓取规则。
+职责：统一的 TOML 配置文件，是当前推荐的首选配置来源。默认查找顺序为当前工作目录的 `config.toml`、`~/.config/rss2cloud/config.toml`，也可通过全局 `--config <path>` 显式指定。
+
+主要配置段：
+
+- `[auth]`：`cookies_file` 或内联 `cookies`。
+- `[server]`：`port`（默认 8115）。
+- `[database]`：`path`（默认 `db.sqlite`，相对路径基于 `config.toml` 所在目录解析）。
+- `[p115]`：`disable_cache`、`chunk_delay`、`chunk_size`、`cooldown_min_ms`、`cooldown_max_ms`。
+- `[proxy]`：`http` 代理地址。
+- `[[rss]]`：RSS 订阅的 `site` / `name` / `url` / `cid` / `savepath` / `filter` / `exclude` / `expiration` 等；配置后替代传统 `rss.json`。
+- `[sites."<域名>"]`：`https_agent` 与 `headers` 等站点级请求行为；配置后替代传统 `node-site-config.json`。
+
+配置合并优先级为：命令行参数 > `config.toml` > 传统配置文件（`rss.json` / `node-site-config.json` / `.cookies`）> 程序默认值。字段说明与完整示例见 [config-files.md](./config-files.md)。
+
+### 6.2 `rss.json`（传统 RSS 配置，向后兼容）
+
+职责：定义每个 RSS 订阅的抓取规则。仅在未配置 `config.toml` 的 `[[rss]]` 且未通过 `--rss` 显式指定时作为向后兼容回退读取。
 
 关键字段：
 
@@ -286,9 +319,9 @@ CLI / shell
   - 标题排除规则（黑名单）。匹配的标题不会被离线。
   - 支持普通子串匹配，也支持 `/.../` 包裹的正则。
 
-### 6.2 `node-site-config.json`
+### 6.3 `node-site-config.json`（传统站点配置，向后兼容）
 
-职责：定义站点级请求行为。
+职责：定义站点级请求行为。仅在未配置 `config.toml` 的 `[sites]` 时作为向后兼容回退读取。
 
 当前主要支持：
 
@@ -297,7 +330,7 @@ CLI / shell
 - `headers`
   - 注入自定义请求头，如 `Referer` 或 `Cookie`。
 
-### 6.3 `db.sqlite`
+### 6.4 `db.sqlite`
 
 当前包含两张表：
 
@@ -306,7 +339,7 @@ CLI / shell
 - `sites_status`
   - 已建表，但当前没有实际使用路径。
 
-### 6.4 `fs` 相关配置与状态
+### 6.5 `fs` 相关配置与状态
 
 - `--cwd`
   - 设置一次性命令或 shell 启动时的起始目录。
@@ -318,6 +351,8 @@ CLI / shell
   - 操作层 limiter 配置。
 - `--list-cache-ttl`
   - `Session` 目录列表缓存 TTL。
+- `rm --force`
+  - `fs rm` 的保留参数，当前不提供交互确认逻辑；删除前建议使用 `--dry-run`。
 
 ## 7. 当前架构特点
 
@@ -351,8 +386,8 @@ CLI / shell
 
 ### 8.3 配置热更新能力缺失
 
-- `request.ReadNodeSiteConfig()` 的结果在包初始化阶段赋值给 `ReqSiteConfig`。
-- 程序启动后若配置文件变化，默认不会自动重载。
+- `request.ApplyConfig(cfg)` 已在启动流程（`cmd.initAgent()`）中根据统一加载结果显式调用，启动时的代理与站点请求头配置可以正确生效。
+- 当前仅缺少运行期配置热重载：程序启动后若配置文件发生变化，默认不会自动重新加载，需要重启进程。
 
 ### 8.4 数据模型仍有未完成设计
 
@@ -363,16 +398,17 @@ CLI / shell
 ### 8.5 `fs/cloudfs` 线已进入收口阶段
 
 - 一次性 `fs` 命令、`fs shell`、`flatten`、`search-mv` 都已落地。
+- 全局 `--json` 已统一到 `cmd/output.go` 的 JSON Envelope 与 `0–6` 退出码；`fs rm` / `fs search-mv` 支持 `--dry-run`，`fs flatten --json` 返回具体条目明细。
 - 真实 115 账号验证结果尚未沉淀成正式验证报告。
-- `page-size` 仍是保留位，没有真正控制底层分页行为。
-- shell 与一次性命令的输出风格已经部分收口，但还不是最终统一策略。
+- `page-size` 与 `fs rm --force` 仍是保留位，尚未产生实际行为。
+- shell 仍保留交互式文本提示，与一次性命令的输出契约不同。
 
 ## 9. 演进建议
 
 如果后续要继续演进，这个项目比较自然的方向有四条：
 
 1. 把 `p115.Agent` 拆成“认证层、任务提交层、RSS 编排层”。
-2. 把缓存写入从“整批保存”收敛到“按成功分块保存”。
+2. 在已实现“按成功分块事务持久化”的基础上，继续补充失败分块的补偿/重试语义，并打通 `history` 与 `task` 基于 `taskHash` 的关联查询。
 3. 把站点适配器和请求配置做成更显式的注册机制，减少包级全局状态。
 4. 把 `fs/cloudfs` 线从“功能已落地”推进到“真实验证完成、输出与文档收口”。
 

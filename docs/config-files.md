@@ -127,7 +127,7 @@ Cookie = "UID=xxx; CID=xxx; SEID=xxx; KID=xxx"
 3. **传统配置文件**：`rss.json`、`node-site-config.json`、`.cookies`
 4. **程序默认值**：内置默认配置
 
-示例：如果同时存在 `config.toml` 中的 `[server].port = 8115` 和命令行参数 `--port 9000`，则使用命令行参数的值 9000。
+示例：如果同时存在 `config.toml` 中的 `[server].port = 8115` 和命令行参数 `rss2cloud server --port 9000`，则使用命令行参数的值 9000。
 
 ### 相对路径解析
 
@@ -283,10 +283,19 @@ https_agent = true
 
 所有命令行参数的优先级最高，会覆盖配置文件中的设置：
 
+全局参数（适用于所有子命令）：
+
+- `--json`: 以统一 JSON 信封输出机器可读结果（stdout 仅输出单个 JSON 对象，诊断日志写入 stderr）
+- `--config <path>`: 显式指定 `config.toml` 路径，覆盖默认查找顺序
+- `--non-interactive`: 禁止交互确认与二维码扫码等待（非 TTY 环境自动启用）
+- `--quiet`: 压制非必要的 stderr 进度/提示日志
+
+业务参数：
+
 - `--cookies`: 指定 cookies 字符串
 - `--rss` / `-r`: 指定 RSS 配置文件路径
-- `--port`: 指定服务器端口
-- `--disable-cache`: 禁用 115 缓存
+- `--port` / `-p`: 指定服务器端口（`server` 子命令）
+- `--no-cache`: 跳过 `db.sqlite` 缓存检查
 - `--chunk-delay`: 设置分块延迟
 - `--chunk-size`: 设置分块大小
 - `--cooldown-min-ms`: 设置冷却最小时间
@@ -296,5 +305,5 @@ https_agent = true
 
 ```bash
 # 使用命令行参数覆盖配置文件
-rss2cloud --port 9000 --cookies "UID=xxx; CID=xxx; SEID=xxx; KID=xxx"
+rss2cloud server --port 9000 --cookies "UID=xxx; CID=xxx; SEID=xxx; KID=xxx"
 ```

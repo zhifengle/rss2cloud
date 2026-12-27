@@ -17,12 +17,13 @@
 - RSSHub：`rsshub.app`（从 RSS 条目的 enclosure 中读取下载链接）
 - AniBT：`anibt.net`
 
-已添加的 RSS 任务记录保存在本地的同一目录下面的 db.sqlite 文件里
+已添加的 RSS 任务记录保存在本地的同一目录下面的 db.sqlite 文件里；数据库路径也可通过 `config.toml` 中的 `[database].path` 配置。
 
 Rust 版本 [rss2pan](https://github.com/zhifengle/rss2pan) 使用的 Web API 添加离线任务。
 
 ## 文档
 
+- [文档目录](./docs/README.md)：项目全部文档的导航入口。
 - [配置文件说明](./docs/config-files.md)：推荐使用统一的 `config.toml`，也说明了传统 `rss.json`、`node-site-config.json`、`.cookies` 的兼容读取规则。
 - [Linux systemd 安装](./docs/linux-systemd-install.md)：安装 release 二进制并注册为 systemd 服务，支持安装、更新、卸载和清理数据。
 
@@ -55,7 +56,7 @@ rss2cloud --clear-task-type 1
 rss2cloud magnet -h
 rss2cloud magnet --link "magnet:?xt=urn:btih:12345" --cid "12345" --savepath "文件夹名称"
 # 离线包含 magnet 的 txt 文件; 按行分割
-rss2cloud magnet --txt magnet.txt --cid "12345" --savepath "文件夹名称"
+rss2cloud magnet --text magnet.txt --cid "12345" --savepath "文件夹名称"
 # savepath 支持多级路径
 rss2cloud magnet --link "magnet:?xt=urn:btih:12345" --cid "12345" --savepath "文件夹名称/子文件夹名称"
 ```
@@ -105,7 +106,13 @@ rss2cloud fs -h
 rss2cloud fs search-mv /anime episode /anime/inbox
 
 # 只移动匹配关键字的 mkv 视频文件
-rss2cloud fs search-mv /anime episode /archive --type 4 --ext mkv
+rss2cloud fs search-mv /anime episode /archive --ext mkv
+
+# 只移动视频类型文件（--type 与 --ext 互斥，不能同时指定）
+rss2cloud fs search-mv /anime episode /archive --type 4
+
+# 仅查看 search-mv 计划，不执行实际移动
+rss2cloud fs search-mv /anime episode /archive --type 4 --dry-run
 
 # 将 /video_folder 的后代文件提升到目录本身
 rss2cloud fs flatten /video_folder
