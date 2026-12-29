@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/zhifengle/rss2cloud/cloudfs"
@@ -21,6 +22,17 @@ var (
 	fsRenameSaveRollback string
 )
 
+func normalizeBatchRenameID(raw string) (string, error) {
+	if !strings.HasPrefix(raw, "id:") {
+		return raw, nil
+	}
+	id, ok := cloudfs.ParseEntryIDRef(raw)
+	if !ok {
+		return "", newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid entry id reference %q", raw), nil)
+	}
+	return id, nil
+}
+
 func parseBatchRenameInputs(raw []byte) ([]cloudfs.BatchRenameInput, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -30,6 +42,16 @@ func parseBatchRenameInputs(raw []byte) ([]cloudfs.BatchRenameInput, error) {
 		var inputs []cloudfs.BatchRenameInput
 		if err := json.Unmarshal(trimmed, &inputs); err != nil {
 			return nil, newCLIError(ExitInvalidArgs, "INVALID_ARGS", fmt.Sprintf("invalid rename array JSON: %v", err), err)
+		}
+		for i := range inputs {
+			if inputs[i].ID == "" {
+				continue
+			}
+			id, err := normalizeBatchRenameID(inputs[i].ID)
+			if err != nil {
+				return nil, err
+			}
+			inputs[i].ID = id
 		}
 		return inputs, nil
 	}
@@ -44,8 +66,12 @@ func parseBatchRenameInputs(raw []byte) ([]cloudfs.BatchRenameInput, error) {
 		}
 		sort.Strings(keys)
 		inputs := make([]cloudfs.BatchRenameInput, 0, len(keys))
-		for _, id := range keys {
-			inputs = append(inputs, cloudfs.BatchRenameInput{ID: id, NewName: mapping[id]})
+		for _, rawID := range keys {
+			id, err := normalizeBatchRenameID(rawID)
+			if err != nil {
+				return nil, err
+			}
+			inputs = append(inputs, cloudfs.BatchRenameInput{ID: id, NewName: mapping[rawID]})
 		}
 		return inputs, nil
 	}

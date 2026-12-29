@@ -80,13 +80,20 @@ type BatchCopier interface {
 	CopyBatch(ctx context.Context, targetDirID string, entryIDs []string) error
 }
 
+// CachedDirListing holds a persisted directory listing with its write and expiry timestamps.
+type CachedDirListing struct {
+	Entries   []Entry
+	UpdatedAt time.Time
+	ExpiresAt time.Time
+}
+
 // DirCacheStore persists directory listings across CLI invocations.
 type DirCacheStore interface {
-	GetDir(scope, dirID string) ([]Entry, time.Time, bool)
+	GetDir(scope, dirID string) (CachedDirListing, bool)
 	SetDir(scope, dirID string, entries []Entry, ttl time.Duration)
 	InvalidateDirs(scope string, dirIDs ...string)
 	ClearScope(scope string)
-	FindEntryByID(scope, entryID string) (Entry, bool)
+	FindEntryByID(scope, entryID string, maxAge time.Duration) (Entry, bool)
 }
 
 // LinkKind selects the ticket/URL type returned by LinkProvider.

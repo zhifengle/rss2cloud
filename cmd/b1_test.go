@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -353,6 +354,40 @@ func TestParseFileTypeFilterAndSortHelpers(t *testing.T) {
 	mp, err := parseBatchRenameInputs([]byte(`{"2":"b","1":"a"}`))
 	if err != nil || len(mp) != 2 || mp[0].ID != "1" {
 		t.Fatalf("unexpected map parse: %+v err=%v", mp, err)
+	}
+}
+
+func TestParseBatchRenameInputsIDPrefix(t *testing.T) {
+	arr, err := parseBatchRenameInputs([]byte(`[{"id":"id:42","new_name":"renamed.mkv"}]`))
+	if err != nil || len(arr) != 1 || arr[0].ID != "42" || arr[0].NewName != "renamed.mkv" {
+		t.Fatalf("unexpected prefixed array parse: %+v err=%v", arr, err)
+	}
+
+	mp, err := parseBatchRenameInputs([]byte(`{"id:2":"b","1":"a"}`))
+	if err != nil || len(mp) != 2 {
+		t.Fatalf("unexpected prefixed map parse: %+v err=%v", mp, err)
+	}
+	if mp[0].ID != "1" || mp[0].NewName != "a" || mp[1].ID != "2" || mp[1].NewName != "b" {
+		t.Fatalf("unexpected prefixed map normalized entries: %+v", mp)
+	}
+
+	invalidCases := []struct {
+		name  string
+		input string
+	}{
+		{"array_empty_prefix", `[{"id":"id:","new_name":"a"}]`},
+		{"array_non_digit_prefix", `[{"id":"id:abc","new_name":"a"}]`},
+		{"map_empty_prefix", `{"id:":"a"}`},
+		{"map_non_digit_prefix", `{"id:abc":"a"}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseBatchRenameInputs([]byte(tc.input))
+			var ce *cliError
+			if !errors.As(err, &ce) || ce.ExitCode != ExitInvalidArgs {
+				t.Fatalf("input=%s got err=%v, want cliError exit=%d", tc.input, err, ExitInvalidArgs)
+			}
+		})
 	}
 }
 

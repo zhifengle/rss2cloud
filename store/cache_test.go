@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -57,20 +58,23 @@ func TestStoreDirCacheScopeExpiryAndInvalidation(t *testing.T) {
 	}
 
 	before := time.Now().Add(time.Minute - 5*time.Second)
-	raw, expiresAt, ok, err := st.GetDirCache("115:u1:0", "10")
+	entry, ok, err := st.GetDirCache("115:u1:0", "10")
 	after := time.Now().Add(time.Minute + 5*time.Second)
-	if err != nil || !ok || string(raw) != `[{"ID":"11"}]` {
-		t.Fatalf("unexpected u1/10: raw=%q ok=%v err=%v", raw, ok, err)
+	if err != nil || !ok || string(entry.EntriesJSON) != `[{"ID":"11"}]` {
+		t.Fatalf("unexpected u1/10: raw=%q ok=%v err=%v", entry.EntriesJSON, ok, err)
 	}
-	if expiresAt.Before(before) || expiresAt.After(after) {
-		t.Fatalf("unexpected expiresAt=%v, want within [%v, %v]", expiresAt, before, after)
+	if entry.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero UpdatedAt")
 	}
-	raw2, _, ok, err := st.GetDirCache("115:u2:0", "10")
-	if err != nil || !ok || string(raw2) != `[{"ID":"99"}]` {
-		t.Fatalf("unexpected u2/10: raw=%q ok=%v err=%v", raw2, ok, err)
+	if entry.ExpiresAt.Before(before) || entry.ExpiresAt.After(after) {
+		t.Fatalf("unexpected expiresAt=%v, want within [%v, %v]", entry.ExpiresAt, before, after)
+	}
+	entry2, ok, err := st.GetDirCache("115:u2:0", "10")
+	if err != nil || !ok || string(entry2.EntriesJSON) != `[{"ID":"99"}]` {
+		t.Fatalf("unexpected u2/10: raw=%q ok=%v err=%v", entry2.EntriesJSON, ok, err)
 	}
 
-	blobs, err := st.ListValidDirCache("115:u1:0")
+	blobs, err := st.ListValidDirCache("115:u1:0", time.Minute)
 	if err != nil || len(blobs) != 2 {
 		t.Fatalf("ListValidDirCache u1: len=%d err=%v", len(blobs), err)
 	}
@@ -78,24 +82,24 @@ func TestStoreDirCacheScopeExpiryAndInvalidation(t *testing.T) {
 	if err := st.DeleteDirCache("115:u1:0", "10"); err != nil {
 		t.Fatalf("DeleteDirCache: %v", err)
 	}
-	if _, _, ok, err := st.GetDirCache("115:u1:0", "10"); err != nil || ok {
+	if _, ok, err := st.GetDirCache("115:u1:0", "10"); err != nil || ok {
 		t.Fatalf("expected u1/10 deleted, ok=%v err=%v", ok, err)
 	}
-	if _, _, ok, err := st.GetDirCache("115:u2:0", "10"); err != nil || !ok {
+	if _, ok, err := st.GetDirCache("115:u2:0", "10"); err != nil || !ok {
 		t.Fatalf("expected u2/10 unaffected, ok=%v err=%v", ok, err)
 	}
 
 	if _, err := st.DBInstance.Exec("UPDATE `fs_dir_cache` SET `expires_at` = ? WHERE `scope` = ? AND `dir_id` = ?", time.Now().Unix()-5, "115:u1:0", "20"); err != nil {
 		t.Fatalf("expire dir cache: %v", err)
 	}
-	if _, _, ok, err := st.GetDirCache("115:u1:0", "20"); err != nil || ok {
+	if _, ok, err := st.GetDirCache("115:u1:0", "20"); err != nil || ok {
 		t.Fatalf("expected expired u1/20 miss, ok=%v err=%v", ok, err)
 	}
 
 	if err := st.ClearDirCache("115:u2:0"); err != nil {
 		t.Fatalf("ClearDirCache: %v", err)
 	}
-	if _, _, ok, err := st.GetDirCache("115:u2:0", "10"); err != nil || ok {
+	if _, ok, err := st.GetDirCache("115:u2:0", "10"); err != nil || ok {
 		t.Fatalf("expected u2 cleared, ok=%v err=%v", ok, err)
 	}
 }
@@ -153,11 +157,11 @@ func TestStoreDeleteDirCacheBatch(t *testing.T) {
 		t.Fatalf("DeleteDirCache batch: %v", err)
 	}
 	for _, id := range []string{"1", "2", "3"} {
-		if _, _, ok, err := st.GetDirCache("s1", id); err != nil || ok {
+		if _, ok, err := st.GetDirCache("s1", id); err != nil || ok {
 			t.Fatalf("expected %s deleted, ok=%v err=%v", id, ok, err)
 		}
 	}
-	if _, _, ok, err := st.GetDirCache("s1", "4"); err != nil || !ok {
+	if _, ok, err := st.GetDirCache("s1", "4"); err != nil || !ok {
 		t.Fatalf("expected 4 untouched, ok=%v err=%v", ok, err)
 	}
 }
@@ -175,12 +179,100 @@ func TestStoreListValidDirCacheOrderedByExpiryDesc(t *testing.T) {
 	if err := st.SetDirCache("s1", "newer", []byte(`"newer"`), 2*time.Minute); err != nil {
 		t.Fatalf("SetDirCache newer: %v", err)
 	}
-	blobs, err := st.ListValidDirCache("s1")
+	blobs, err := st.ListValidDirCache("s1", 0)
 	if err != nil || len(blobs) != 2 {
 		t.Fatalf("ListValidDirCache: len=%d err=%v", len(blobs), err)
 	}
 	if string(blobs[0]) != `"newer"` || string(blobs[1]) != `"older"` {
 		t.Fatalf("unexpected order: got [%s, %s]", blobs[0], blobs[1])
+	}
+}
+
+func TestStoreListValidDirCacheEnforcesMaxAgeAndLegacyRows(t *testing.T) {
+	st, err := NewWithPath(filepath.Join(t.TempDir(), "maxage.sqlite"))
+	if err != nil {
+		t.Fatalf("NewWithPath: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.SetDirCache("s1", "fresh", []byte(`"fresh"`), 10*time.Minute); err != nil {
+		t.Fatalf("SetDirCache fresh: %v", err)
+	}
+	if err := st.SetDirCache("s1", "old", []byte(`"old"`), 10*time.Minute); err != nil {
+		t.Fatalf("SetDirCache old: %v", err)
+	}
+	if err := st.SetDirCache("s1", "legacy", []byte(`"legacy"`), 10*time.Minute); err != nil {
+		t.Fatalf("SetDirCache legacy: %v", err)
+	}
+	sixSecsAgoMs := time.Now().Add(-6 * time.Second).UnixMilli()
+	if _, err := st.DBInstance.Exec("UPDATE `fs_dir_cache` SET `updated_at_ms` = ? WHERE `scope` = ? AND `dir_id` = ?", sixSecsAgoMs, "s1", "old"); err != nil {
+		t.Fatalf("backdate old row: %v", err)
+	}
+	if _, err := st.DBInstance.Exec("UPDATE `fs_dir_cache` SET `updated_at_ms` = 0 WHERE `scope` = ? AND `dir_id` = ?", "s1", "legacy"); err != nil {
+		t.Fatalf("zero legacy row: %v", err)
+	}
+
+	blobs, err := st.ListValidDirCache("s1", 5*time.Second)
+	if err != nil {
+		t.Fatalf("ListValidDirCache(5s): %v", err)
+	}
+	if len(blobs) != 1 || string(blobs[0]) != `"fresh"` {
+		t.Fatalf("expected only fresh row under 5s maxAge, got %q", blobs)
+	}
+
+	legacy, ok, err := st.GetDirCache("s1", "legacy")
+	if err != nil || !ok {
+		t.Fatalf("GetDirCache(legacy): ok=%v err=%v", ok, err)
+	}
+	if !legacy.UpdatedAt.IsZero() {
+		t.Fatalf("expected zero UpdatedAt for legacy row, got %v", legacy.UpdatedAt)
+	}
+
+	blobs10s, err := st.ListValidDirCache("s1", 10*time.Second)
+	if err != nil || len(blobs10s) != 2 {
+		t.Fatalf("expected fresh and old rows under 10s maxAge (excluding legacy), got len=%d err=%v", len(blobs10s), err)
+	}
+}
+
+func TestStoreMigratesLegacyDirCacheTable(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.sqlite")
+	rawDB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	legacyDDL := "CREATE TABLE `fs_dir_cache` (`scope` TEXT NOT NULL, `dir_id` TEXT NOT NULL, `entries_json` TEXT NOT NULL, `expires_at` INTEGER NOT NULL, PRIMARY KEY (`scope`, `dir_id`))"
+	if _, err := rawDB.Exec(legacyDDL); err != nil {
+		rawDB.Close()
+		t.Fatalf("create legacy table: %v", err)
+	}
+	futureExp := time.Now().Add(10 * time.Minute).Unix()
+	if _, err := rawDB.Exec("INSERT INTO `fs_dir_cache` (`scope`, `dir_id`, `entries_json`, `expires_at`) VALUES (?, ?, ?, ?)", "s1", "d1", `[{"ID":"1"}]`, futureExp); err != nil {
+		rawDB.Close()
+		t.Fatalf("seed legacy row: %v", err)
+	}
+	_ = rawDB.Close()
+
+	st, err := NewWithPath(dbPath)
+	if err != nil {
+		t.Fatalf("NewWithPath migration: %v", err)
+	}
+	defer st.Close()
+
+	blobs, err := st.ListValidDirCache("s1", 30*time.Second)
+	if err != nil || len(blobs) != 0 {
+		t.Fatalf("expected migrated legacy row excluded by maxAge, got len=%d err=%v", len(blobs), err)
+	}
+	row, ok, err := st.GetDirCache("s1", "d1")
+	if err != nil || !ok || !row.UpdatedAt.IsZero() {
+		t.Fatalf("expected migrated legacy row with zero UpdatedAt, ok=%v updatedAt=%v err=%v", ok, row.UpdatedAt, err)
+	}
+
+	if err := st.SetDirCache("s1", "d1", []byte(`[{"ID":"1"}]`), 10*time.Minute); err != nil {
+		t.Fatalf("SetDirCache after migration: %v", err)
+	}
+	refreshed, ok, err := st.GetDirCache("s1", "d1")
+	if err != nil || !ok || refreshed.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero UpdatedAt after overwrite, ok=%v updatedAt=%v err=%v", ok, refreshed.UpdatedAt, err)
 	}
 }
 
@@ -211,7 +303,7 @@ func TestStoreConcurrentCacheAccess(t *testing.T) {
 					errCh <- fmt.Errorf("SetDirCache: %w", err)
 					return
 				}
-				if _, _, _, err := st.GetDirCache("s1", dirID); err != nil {
+				if _, _, err := st.GetDirCache("s1", dirID); err != nil {
 					errCh <- fmt.Errorf("GetDirCache: %w", err)
 					return
 				}

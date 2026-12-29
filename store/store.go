@@ -86,7 +86,7 @@ func initSchema(db *sql.DB) error {
 	if _, err := db.Exec("CREATE TABLE if not exists `app_meta` (`key` TEXT PRIMARY KEY, `value` TEXT NOT NULL, `expires_at` INTEGER NOT NULL)"); err != nil {
 		return err
 	}
-	if _, err := db.Exec("CREATE TABLE if not exists `fs_dir_cache` (`scope` TEXT NOT NULL, `dir_id` TEXT NOT NULL, `entries_json` TEXT NOT NULL, `expires_at` INTEGER NOT NULL, PRIMARY KEY (`scope`, `dir_id`))"); err != nil {
+	if _, err := db.Exec("CREATE TABLE if not exists `fs_dir_cache` (`scope` TEXT NOT NULL, `dir_id` TEXT NOT NULL, `entries_json` TEXT NOT NULL, `updated_at_ms` INTEGER NOT NULL DEFAULT 0, `expires_at` INTEGER NOT NULL, PRIMARY KEY (`scope`, `dir_id`))"); err != nil {
 		return err
 	}
 	return nil
@@ -112,6 +112,15 @@ func migrateSchema(db *sql.DB) error {
 			continue
 		}
 		if _, err := db.Exec(a.sql); err != nil {
+			return err
+		}
+	}
+	dirCacheCols, err := tableColumns(db, "fs_dir_cache")
+	if err != nil {
+		return err
+	}
+	if len(dirCacheCols) > 0 && !dirCacheCols["updated_at_ms"] {
+		if _, err := db.Exec("ALTER TABLE `fs_dir_cache` ADD COLUMN `updated_at_ms` INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 	}

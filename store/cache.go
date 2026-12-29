@@ -66,26 +66,41 @@ func (s *Store) SetMeta(key, value string, ttl time.Duration) error {
 	return err
 }
 
-// GetDirCache returns the cached JSON listing and expiry time for (scope, dirID) if non-expired.
-func (s *Store) GetDirCache(scope, dirID string) ([]byte, time.Time, bool, error) {
+// DirCacheEntry holds a persisted directory listing with its write and expiry timestamps.
+type DirCacheEntry struct {
+	EntriesJSON []byte
+	UpdatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+// GetDirCache returns the cached JSON listing and timestamps for (scope, dirID) if non-expired.
+func (s *Store) GetDirCache(scope, dirID string) (DirCacheEntry, bool, error) {
 	if s == nil || s.DBInstance == nil || scope == "" || dirID == "" {
-		return nil, time.Time{}, false, nil
+		return DirCacheEntry{}, false, nil
 	}
 	var (
-		raw       string
-		expiresAt int64
+		raw         string
+		updatedAtMs int64
+		expiresAt   int64
 	)
 	err := s.DBInstance.QueryRow(
-		"SELECT `entries_json`, `expires_at` FROM `fs_dir_cache` WHERE `scope` = ? AND `dir_id` = ? AND `expires_at` > ?",
+		"SELECT `entries_json`, `updated_at_ms`, `expires_at` FROM `fs_dir_cache` WHERE `scope` = ? AND `dir_id` = ? AND `expires_at` > ?",
 		scope, dirID, time.Now().Unix(),
-	).Scan(&raw, &expiresAt)
+	).Scan(&raw, &updatedAtMs, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, time.Time{}, false, nil
+		return DirCacheEntry{}, false, nil
 	}
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return DirCacheEntry{}, false, err
 	}
-	return []byte(raw), time.Unix(expiresAt, 0), true, nil
+	entry := DirCacheEntry{
+		EntriesJSON: []byte(raw),
+		ExpiresAt:   time.Unix(expiresAt, 0),
+	}
+	if updatedAtMs > 0 {
+		entry.UpdatedAt = time.UnixMilli(updatedAtMs)
+	}
+	return entry, true, nil
 }
 
 // SetDirCache stores a directory listing JSON blob with the given TTL.
@@ -111,8 +126,8 @@ func (s *Store) SetDirCache(scope, dirID string, entriesJSON []byte, ttl time.Du
 		_, _ = s.DBInstance.Exec("DELETE FROM `fs_dir_cache` WHERE `expires_at` <= ?", nowUnix)
 	}
 	_, err := s.DBInstance.Exec(
-		"INSERT OR REPLACE INTO `fs_dir_cache` (`scope`, `dir_id`, `entries_json`, `expires_at`) VALUES (?, ?, ?, ?)",
-		scope, dirID, string(entriesJSON), expiresAt,
+		"INSERT OR REPLACE INTO `fs_dir_cache` (`scope`, `dir_id`, `entries_json`, `updated_at_ms`, `expires_at`) VALUES (?, ?, ?, ?, ?)",
+		scope, dirID, string(entriesJSON), now.UnixMilli(), expiresAt,
 	)
 	return err
 }
@@ -181,14 +196,29 @@ func (s *Store) ClearDirCache(scope string) error {
 }
 
 // ListValidDirCache returns all non-expired entries_json blobs within scope.
-func (s *Store) ListValidDirCache(scope string) ([][]byte, error) {
+// When maxAge > 0, entries written earlier than now-maxAge (or legacy rows
+// missing updated_at_ms) are excluded.
+func (s *Store) ListValidDirCache(scope string, maxAge time.Duration) ([][]byte, error) {
 	if s == nil || s.DBInstance == nil || scope == "" {
 		return nil, nil
 	}
-	rows, err := s.DBInstance.Query(
-		"SELECT `entries_json` FROM `fs_dir_cache` WHERE `scope` = ? AND `expires_at` > ? ORDER BY `expires_at` DESC",
-		scope, time.Now().Unix(),
+	now := time.Now()
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if maxAge > 0 {
+		minUpdatedAtMs := now.Add(-maxAge).UnixMilli()
+		rows, err = s.DBInstance.Query(
+			"SELECT `entries_json` FROM `fs_dir_cache` WHERE `scope` = ? AND `expires_at` > ? AND `updated_at_ms` > 0 AND `updated_at_ms` > ? ORDER BY `expires_at` DESC",
+			scope, now.Unix(), minUpdatedAtMs,
+		)
+	} else {
+		rows, err = s.DBInstance.Query(
+			"SELECT `entries_json` FROM `fs_dir_cache` WHERE `scope` = ? AND `expires_at` > ? ORDER BY `expires_at` DESC",
+			scope, now.Unix(),
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

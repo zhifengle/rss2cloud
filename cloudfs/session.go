@@ -117,7 +117,7 @@ func (s *Session) findCachedEntryByID(entryID string) (Entry, bool) {
 		}
 	}
 	if s.listCacheTTL > 0 && s.cacheStore != nil && s.cacheScope != "" {
-		return s.cacheStore.FindEntryByID(s.cacheScope, entryID)
+		return s.cacheStore.FindEntryByID(s.cacheScope, entryID, s.listCacheTTL)
 	}
 	return Entry{}, false
 }
@@ -829,18 +829,21 @@ func (s *Session) listDirCached(ctx context.Context, dir Entry) ([]Entry, error)
 		return cloneEntries(cached.entries), nil
 	}
 	if s.listCacheTTL > 0 && s.cacheStore != nil && s.cacheScope != "" {
-		if persisted, expiresAt, ok := s.cacheStore.GetDir(s.cacheScope, dir.ID); ok {
+		if persisted, ok := s.cacheStore.GetDir(s.cacheScope, dir.ID); ok && !persisted.UpdatedAt.IsZero() {
 			now := s.now()
-			maxExpiry := now.Add(s.listCacheTTL)
-			if expiresAt.IsZero() || expiresAt.After(maxExpiry) {
-				expiresAt = maxExpiry
+			effectiveExpiry := persisted.UpdatedAt.Add(s.listCacheTTL)
+			if nowMax := now.Add(s.listCacheTTL); effectiveExpiry.After(nowMax) {
+				effectiveExpiry = nowMax
 			}
-			if now.Before(expiresAt) {
+			if !persisted.ExpiresAt.IsZero() && persisted.ExpiresAt.Before(effectiveExpiry) {
+				effectiveExpiry = persisted.ExpiresAt
+			}
+			if now.Before(effectiveExpiry) {
 				s.listCache[dir.ID] = listCacheEntry{
-					entries:   cloneEntries(persisted),
-					expiresAt: expiresAt,
+					entries:   cloneEntries(persisted.Entries),
+					expiresAt: effectiveExpiry,
 				}
-				return cloneEntries(persisted), nil
+				return cloneEntries(persisted.Entries), nil
 			}
 		}
 	}

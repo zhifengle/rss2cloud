@@ -243,6 +243,7 @@ func TestMvCpAndFlattenUseBatchWithoutExtraStats(t *testing.T) {
 
 type memDirCacheItem struct {
 	entries   []Entry
+	updatedAt time.Time
 	expiresAt time.Time
 }
 
@@ -258,16 +259,20 @@ func newMemDirCacheStore() *memDirCacheStore {
 	}
 }
 
-func (m *memDirCacheStore) GetDir(scope, dirID string) ([]Entry, time.Time, bool) {
+func (m *memDirCacheStore) GetDir(scope, dirID string) (CachedDirListing, bool) {
 	sc, ok := m.data[scope]
 	if !ok {
-		return nil, time.Time{}, false
+		return CachedDirListing{}, false
 	}
 	item, ok := sc[dirID]
 	if !ok || !m.now().Before(item.expiresAt) {
-		return nil, time.Time{}, false
+		return CachedDirListing{}, false
 	}
-	return cloneEntries(item.entries), item.expiresAt, true
+	return CachedDirListing{
+		Entries:   cloneEntries(item.entries),
+		UpdatedAt: item.updatedAt,
+		ExpiresAt: item.expiresAt,
+	}, true
 }
 
 func (m *memDirCacheStore) SetDir(scope, dirID string, entries []Entry, ttl time.Duration) {
@@ -278,9 +283,11 @@ func (m *memDirCacheStore) SetDir(scope, dirID string, entries []Entry, ttl time
 	if _, ok := m.data[scope]; !ok {
 		m.data[scope] = make(map[string]memDirCacheItem)
 	}
+	now := m.now()
 	m.data[scope][dirID] = memDirCacheItem{
 		entries:   cloneEntries(entries),
-		expiresAt: m.now().Add(ttl),
+		updatedAt: now,
+		expiresAt: now.Add(ttl),
 	}
 }
 
@@ -295,10 +302,16 @@ func (m *memDirCacheStore) ClearScope(scope string) {
 	delete(m.data, scope)
 }
 
-func (m *memDirCacheStore) FindEntryByID(scope, entryID string) (Entry, bool) {
+func (m *memDirCacheStore) FindEntryByID(scope, entryID string, maxAge time.Duration) (Entry, bool) {
+	if maxAge <= 0 {
+		return Entry{}, false
+	}
 	now := m.now()
 	for _, item := range m.data[scope] {
 		if !now.Before(item.expiresAt) {
+			continue
+		}
+		if item.updatedAt.IsZero() || !now.Before(item.updatedAt.Add(maxAge)) {
 			continue
 		}
 		for _, e := range item.entries {
@@ -479,7 +492,7 @@ func TestRmDirectoryInvalidatesCachedDescendantDirs(t *testing.T) {
 	if d.statCalls != beforeStats+1 {
 		t.Fatalf("expected cache miss calling Stat for id:3, before=%d after=%d", beforeStats, d.statCalls)
 	}
-	if _, _, ok := store.GetDir("115:u1:0", "3"); ok {
+	if _, ok := store.GetDir("115:u1:0", "3"); ok {
 		t.Fatal("expected persisted cache for deleted descendant dir 3 to be cleared")
 	}
 }
@@ -522,5 +535,101 @@ func TestListDirCachedPreservesPersistedExpiry(t *testing.T) {
 	}
 	if d.listCalls["0"] != 2 {
 		t.Fatalf("expected memory entry to expire with persisted TTL at +31s, got %d", d.listCalls["0"])
+	}
+}
+
+func TestListDirAndIDResolveRespectShorterReaderTTL(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	t0 := time.Now()
+	now := t0
+	store := newMemDirCacheStore()
+	store.now = func() time.Time { return now }
+
+	// Session 1 populates cache with a 10m TTL.
+	s1, _ := NewSession(ctx, d)
+	s1.now = func() time.Time { return now }
+	s1.SetListCacheTTL(10 * time.Minute)
+	s1.SetDirCacheStore(store, "115:u1:0")
+	rootEntries, err := s1.Ls(ctx, "/")
+	if err != nil {
+		t.Fatalf("s1.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 {
+		t.Fatalf("expected 1 list call, got %d", d.listCalls["0"])
+	}
+
+	// At T0+6s, a 5s reader must miss both Resolve(id:2) and Ls("/").
+	now = t0.Add(6 * time.Second)
+	s2, _ := NewSession(ctx, d)
+	s2.now = func() time.Time { return now }
+	s2.SetListCacheTTL(5 * time.Second)
+	s2.SetDirCacheStore(store, "115:u1:0")
+	if _, _, err := s2.Resolve(ctx, "id:2"); err != nil {
+		t.Fatalf("s2.Resolve(id:2): %v", err)
+	}
+	if d.statCalls != 1 {
+		t.Fatalf("expected Resolve(id:2) cache miss at +6s with 5s TTL, statCalls=%d", d.statCalls)
+	}
+	if _, err := s2.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s2.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 2 {
+		t.Fatalf("expected Ls(/) cache miss at +6s with 5s TTL, listCalls=%d", d.listCalls["0"])
+	}
+
+	// Partial remaining lifetime: reset with 10m TTL at t1, read at t1+3s with 5s TTL.
+	t1 := now
+	s1.now = func() time.Time { return t1 }
+	store.SetDir("115:u1:0", "0", rootEntries, 10*time.Minute)
+
+	now = t1.Add(3 * time.Second)
+	s3, _ := NewSession(ctx, d)
+	s3.now = func() time.Time { return now }
+	s3.SetListCacheTTL(5 * time.Second)
+	s3.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s3.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s3.Ls hit at +3s: %v", err)
+	}
+	if d.listCalls["0"] != 2 {
+		t.Fatalf("expected cache hit at +3s with 5s TTL, listCalls=%d", d.listCalls["0"])
+	}
+
+	// At t1+5s (no sliding renewal), both s3's memory cache and a fresh s4 must miss.
+	now = t1.Add(5 * time.Second)
+	if _, err := s3.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s3.Ls miss at +5s: %v", err)
+	}
+	if d.listCalls["0"] != 3 {
+		t.Fatalf("expected s3 memory cache miss at +5s without sliding renewal, listCalls=%d", d.listCalls["0"])
+	}
+	// Reset store entry to t1 so s4 verifies persisted-cache expiry independently of s3's rewrite.
+	s3Item := store.data["115:u1:0"]["0"]
+	s3Item.updatedAt = t1
+	store.data["115:u1:0"]["0"] = s3Item
+	s4, _ := NewSession(ctx, d)
+	s4.now = func() time.Time { return now }
+	s4.SetListCacheTTL(5 * time.Second)
+	s4.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s4.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s4.Ls miss at +5s: %v", err)
+	}
+	if d.listCalls["0"] != 4 {
+		t.Fatalf("expected s4 miss at +5s with 5s TTL, listCalls=%d", d.listCalls["0"])
+	}
+
+	// Legacy entry with zero UpdatedAt must be treated as a miss.
+	item := store.data["115:u1:0"]["0"]
+	item.updatedAt = time.Time{}
+	store.data["115:u1:0"]["0"] = item
+	s5, _ := NewSession(ctx, d)
+	s5.now = func() time.Time { return now }
+	s5.SetListCacheTTL(10 * time.Minute)
+	s5.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s5.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s5.Ls legacy miss: %v", err)
+	}
+	if d.listCalls["0"] != 5 {
+		t.Fatalf("expected cache miss for zero UpdatedAt entry, listCalls=%d", d.listCalls["0"])
 	}
 }

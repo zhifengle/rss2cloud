@@ -52,19 +52,23 @@ type sqliteDirCacheAdapter struct {
 	st *store.Store
 }
 
-func (a *sqliteDirCacheAdapter) GetDir(scope, dirID string) ([]cloudfs.Entry, time.Time, bool) {
+func (a *sqliteDirCacheAdapter) GetDir(scope, dirID string) (cloudfs.CachedDirListing, bool) {
 	if a == nil || a.st == nil {
-		return nil, time.Time{}, false
+		return cloudfs.CachedDirListing{}, false
 	}
-	raw, expiresAt, ok, err := a.st.GetDirCache(scope, dirID)
+	row, ok, err := a.st.GetDirCache(scope, dirID)
 	if err != nil || !ok {
-		return nil, time.Time{}, false
+		return cloudfs.CachedDirListing{}, false
 	}
 	var entries []cloudfs.Entry
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, time.Time{}, false
+	if err := json.Unmarshal(row.EntriesJSON, &entries); err != nil {
+		return cloudfs.CachedDirListing{}, false
 	}
-	return entries, expiresAt, true
+	return cloudfs.CachedDirListing{
+		Entries:   entries,
+		UpdatedAt: row.UpdatedAt,
+		ExpiresAt: row.ExpiresAt,
+	}, true
 }
 
 func (a *sqliteDirCacheAdapter) SetDir(scope, dirID string, entries []cloudfs.Entry, ttl time.Duration) {
@@ -92,11 +96,11 @@ func (a *sqliteDirCacheAdapter) ClearScope(scope string) {
 	_ = a.st.ClearDirCache(scope)
 }
 
-func (a *sqliteDirCacheAdapter) FindEntryByID(scope, entryID string) (cloudfs.Entry, bool) {
-	if a == nil || a.st == nil {
+func (a *sqliteDirCacheAdapter) FindEntryByID(scope, entryID string, maxAge time.Duration) (cloudfs.Entry, bool) {
+	if a == nil || a.st == nil || maxAge <= 0 {
 		return cloudfs.Entry{}, false
 	}
-	blobs, err := a.st.ListValidDirCache(scope)
+	blobs, err := a.st.ListValidDirCache(scope, maxAge)
 	if err != nil {
 		return cloudfs.Entry{}, false
 	}

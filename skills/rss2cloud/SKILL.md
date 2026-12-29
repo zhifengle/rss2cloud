@@ -73,7 +73,7 @@ Whenever a batch command (`fs mv`, `fs cp`, `fs rm`, `rss run`, `magnet`) fails 
 ## 5. Command Quick Reference
 
 All commands accept global flags: `--json`, `--config <path>`, `--non-interactive`, `--quiet`, `--no-cache`.
-`fs` also accepts `--cwd <dir>`, `--root-id <id>`, and `--cache-ttl <duration>` (default `30s` across memory and SQLite; `0` or `--no-cache` disables).
+`fs` also accepts `--cwd <dir>`, `--root-id <id>`, and `--cache-ttl <duration>` (default `30s` across memory and SQLite; `0` or `--no-cache` disables). To bypass only directory listing cache without bypassing the 24h cached 115 app version, prefer `--cache-ttl 0` over global `--no-cache`.
 All `fs` targets (and `magnet --dir`) accept either cloud paths or `id:<fid>` (e.g. `id:123456`).
 
 - **Status & Auth**:
@@ -93,10 +93,10 @@ All `fs` targets (and `magnet --dir`) accept either cloud paths or `id:<fid>` (e
   - `fs search <root> <keyword> [--type all|doc|image|audio|video|archive|app|book|0-7] [--ext <ext>] [--include-dirs] [--limit <N>]` (`--type` and `--ext` are mutually exclusive)
   - `fs mkdir [-p|--parents] <path...>` (JSON: single path -> Entry object; multiple paths -> `{count, entries}`)
   - `fs rename <target> <new-name> [--dry-run] [--save-rollback <file>]`
-  - `fs rename (--map <file> | --stdin) [--dry-run] [--save-rollback <file>]`
+  - `fs rename (--map <file> | --stdin) [--dry-run] [--save-rollback <file>]` (batch JSON `id` values/keys accept `<fid>` or `id:<fid>`; JSON `data` returns `{dry_run, planned, applied, skipped, conflicts, rollback}` — use `applied`, not `renamed`/`count`)
   - `fs mv <src...> <dst-dir> [--dry-run]` (batched 50/call)
   - `fs cp <src...> <dst-dir>` (batched 50/call)
-  - `fs rm <target...> [--dry-run]` (pre-resolves all targets before batched 50/call delete into 115 recycle bin)
+  - `fs rm <target...> [--dry-run]` (pre-resolves all targets before batched 50/call delete into 115 recycle bin; uncached `id:<fid>` deletes skip extra `Stat` calls for batch speed, so `deleted[].name` may be `""` — capture full names from `--dry-run` `planned` when needed)
   - `fs flatten <dir> [--dry-run] [--keep-empty-dirs]` (batched move + bottom-up batched empty-dir removal)
   - `fs link <target> [--kind download|video|image] [--include-cookie]`
   - `fs upload <local-path> --to <cloud-dir|id:fid> [--name <remote-name>]` (max 5 GiB)
@@ -122,9 +122,9 @@ All `fs` targets (and `magnet --dir`) accept either cloud paths or `id:<fid>` (e
 ### D. Safe Batch Rename with Rollback
 1. `rss2cloud fs search /anime "keyword" --type video --json`
 2. Build a rename map (JSON array of `{path|id, new_name}` or `{id: new_name}` object).
-3. Dry-run first:
+3. Dry-run first and inspect `data.planned` / `data.conflicts`:
    `rss2cloud fs rename --map rename.json --dry-run --json`
-4. Apply with rollback map:
+4. Apply with rollback map and inspect `data.applied` / `data.skipped`:
    `rss2cloud fs rename --map rename.json --save-rollback rollback.json --json`
 5. To revert, pass the saved rollback map:
    `rss2cloud fs rename --map rollback.json --json`

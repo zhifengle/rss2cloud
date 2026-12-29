@@ -148,11 +148,14 @@ rss2cloud fs search /anime "Frieren" --ext mkv --include-dirs
 rss2cloud fs mkdir /anime/inbox
 rss2cloud fs mkdir -p /anime/2026/show /anime/2026/ova
 
-# 统一重命名（单条或批量 --map / --stdin，内置重名与换名环预检及回滚导出）
-# 注：单条 rename 带 --dry-run 或 --save-rollback 时会走批量路径并执行冲突预检
+# 重命名：--map / --stdin 批量模式内置重名与换名环预检，支持导出回滚映射
+# 单条 --dry-run 也执行批量预检；非 dry-run 的单条 --save-rollback 直接重命名并导出旧名称
 rss2cloud fs rename /anime/old.mkv new.mkv
+# 仅预检 rename.json，不执行修改
 rss2cloud fs rename --map rename.json --dry-run --json
+# 执行批量重命名，并将 {id: 旧名称} 回滚映射写入 rollback.json
 rss2cloud fs rename --map rename.json --save-rollback rollback.json --json
+# 按回滚映射恢复旧名称
 rss2cloud fs rename --map rollback.json --json
 
 # 批量移动、复制与删除（115 删除默认移入回收站）

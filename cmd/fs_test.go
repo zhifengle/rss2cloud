@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zhifengle/rss2cloud/cloudfs"
+	"github.com/zhifengle/rss2cloud/store"
 )
 
 // --- minimal in-memory driver for cmd-layer tests ---
@@ -313,5 +315,65 @@ func TestEntryJSONOmitsEmptyFields(t *testing.T) {
 	// Verify the JSON tag omitempty works by checking the struct tag string.
 	if !strings.Contains(`json:"parent_id,omitempty"`, "omitempty") {
 		t.Fatal("omitempty tag missing")
+	}
+}
+
+func TestSQLiteDirCacheAdapterRespectsShorterReaderTTL(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewWithPath(filepath.Join(t.TempDir(), "cache-ttl.sqlite"))
+	if err != nil {
+		t.Fatalf("NewWithPath: %v", err)
+	}
+	defer st.Close()
+
+	adapter := &sqliteDirCacheAdapter{st: st}
+	const scope = "115:u1:0"
+
+	d := newCountingCmdFakeDriver()
+	s1, err := cloudfs.NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession s1: %v", err)
+	}
+	s1.SetListCacheTTL(10 * time.Minute)
+	s1.SetDirCacheStore(adapter, scope)
+	if _, err := s1.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s1.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 {
+		t.Fatalf("expected 1 list call, got %d", d.listCalls["0"])
+	}
+
+	// Simulate 6s having elapsed since the 10m-TTL write.
+	sixSecsAgoMs := time.Now().Add(-6 * time.Second).UnixMilli()
+	if _, err := st.DBInstance.Exec("UPDATE `fs_dir_cache` SET `updated_at_ms` = ? WHERE `scope` = ? AND `dir_id` = ?", sixSecsAgoMs, scope, "0"); err != nil {
+		t.Fatalf("backdate updated_at_ms: %v", err)
+	}
+
+	// A fresh session with a 10s TTL should still hit both id lookup and Ls("/").
+	s10, _ := cloudfs.NewSession(ctx, d)
+	s10.SetListCacheTTL(10 * time.Second)
+	s10.SetDirCacheStore(adapter, scope)
+	if e, _, err := s10.Resolve(ctx, "id:2"); err != nil || e.Name != "notes.txt" {
+		t.Fatalf("s10.Resolve(id:2): entry=%+v err=%v", e, err)
+	}
+	if _, err := s10.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s10.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 {
+		t.Fatalf("expected 10s TTL session to hit SQLite cache at 6s age, listCalls=%d", d.listCalls["0"])
+	}
+
+	// A fresh session with a 5s TTL must miss both Resolve(id:2) and Ls("/").
+	if _, found := adapter.FindEntryByID(scope, "2", 5*time.Second); found {
+		t.Fatal("expected FindEntryByID(5s) to miss 6s-old entry")
+	}
+	s5, _ := cloudfs.NewSession(ctx, d)
+	s5.SetListCacheTTL(5 * time.Second)
+	s5.SetDirCacheStore(adapter, scope)
+	if _, err := s5.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s5.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 2 {
+		t.Fatalf("expected 5s TTL session to miss 6s-old SQLite cache, listCalls=%d", d.listCalls["0"])
 	}
 }
