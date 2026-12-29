@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,86 @@ func SanitizeHeaders(headers map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+func maskParsedURLUser(u *url.URL) string {
+	copyURL := *u
+	copyURL.User = nil
+	rendered := copyURL.String()
+	prefix := copyURL.Scheme + "://"
+	if copyURL.Scheme != "" && strings.HasPrefix(rendered, prefix) {
+		return prefix + "***@" + strings.TrimPrefix(rendered, prefix)
+	}
+	return "***@" + rendered
+}
+
+// SanitizeProxyURL masks embedded userinfo credentials in a proxy URL.
+func SanitizeProxyURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err == nil {
+		if u.User == nil {
+			return trimmed
+		}
+		return maskParsedURLUser(u)
+	}
+	atIdx := strings.LastIndex(trimmed, "@")
+	if atIdx < 0 {
+		return trimmed
+	}
+	if sepIdx := strings.Index(trimmed, "://"); sepIdx >= 0 && sepIdx+3 <= atIdx {
+		return trimmed[:sepIdx+3] + "***" + trimmed[atIdx:]
+	}
+	return "***" + trimmed[atIdx:]
+}
+
+func isSensitiveQueryKey(key string) bool {
+	lk := strings.ToLower(key)
+	for _, needle := range []string{"token", "key", "secret", "pass", "auth", "sig", "cookie", "credential"} {
+		if strings.Contains(lk, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeURL masks embedded userinfo credentials and sensitive query parameters in a URL.
+func SanitizeURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return SanitizeProxyURL(trimmed)
+	}
+	hasUser := u.User != nil
+	q := u.Query()
+	redactedQuery := false
+	for k, vals := range q {
+		if !isSensitiveQueryKey(k) {
+			continue
+		}
+		for i := range vals {
+			vals[i] = "REDACTED"
+		}
+		q[k] = vals
+		redactedQuery = true
+	}
+	if !hasUser && !redactedQuery {
+		return trimmed
+	}
+	copyURL := *u
+	if redactedQuery {
+		copyURL.RawQuery = q.Encode()
+	}
+	if hasUser {
+		return maskParsedURLUser(&copyURL)
+	}
+	return copyURL.String()
 }
 
 // ResolveCookieTarget determines where imported/login cookies should be written

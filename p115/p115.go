@@ -144,13 +144,22 @@ func NewAgentByConfig() (*Agent, error) {
 }
 
 func NewAgent(cookies string) (*Agent, error) {
+	cookiesMap := parseCookies(cookies)
+	var missing []string
+	for _, key := range []string{"UID", "CID", "SEID"} {
+		if strings.TrimSpace(cookiesMap[key]) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("%w: missing required cookie fields (%s)", cloudfs.ErrAuthRequired, strings.Join(missing, ", "))
+	}
 	storeInstance, err := store.NewWithPath(databasePath)
 	if err != nil {
 		return nil, err
 	}
 	appVer := resolveAppVersion(storeInstance, disableCache)
 	agent := newElevengoAgent(appVer)
-	cookiesMap := parseCookies(cookies)
 	err = agent.CredentialImport(&elevengo.Credential{
 		UID: cookiesMap["UID"], CID: cookiesMap["CID"], SEID: cookiesMap["SEID"],
 		KID: cookiesMap["KID"],
@@ -841,7 +850,7 @@ func resolveAppVersion(st *store.Store, skipCache bool) string {
 	if err != nil || ver == "" {
 		return ""
 	}
-	if st != nil {
+	if !skipCache && st != nil {
 		_ = st.SetMeta(appVersionCacheKey, ver, appVersionCacheTTL)
 	}
 	return ver

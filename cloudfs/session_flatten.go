@@ -30,7 +30,6 @@ type flattenDirPlan struct {
 	entry    Entry
 	path     string
 	depth    int
-	hadFiles bool
 	hasFiles bool
 }
 
@@ -229,7 +228,6 @@ func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath strin
 	})
 
 	plan := flattenPlan{}
-	hadFiles := false
 	hasFiles := false
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -244,12 +242,11 @@ func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath strin
 			}
 			continue
 		}
-		hadFiles = true
 		hasFiles = true
 		plan.files = append(plan.files, entry)
 	}
 
-	plan.dirs = append(plan.dirs, flattenDirPlan{entry: dir, path: dirPath, depth: depth, hadFiles: hadFiles, hasFiles: hasFiles})
+	plan.dirs = append(plan.dirs, flattenDirPlan{entry: dir, path: dirPath, depth: depth, hasFiles: hasFiles})
 	return plan, nil
 }
 

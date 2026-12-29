@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/zhifengle/rss2cloud/cloudfs"
 )
 
 var fsRmDryRun bool
@@ -22,13 +21,9 @@ var fsRmCmd = &cobra.Command{
 		}
 
 		if fsRmDryRun {
-			planned := make([]cloudfs.Entry, 0, len(args))
-			for _, target := range args {
-				entry, _, err := session.Resolve(ctx, target)
-				if err != nil {
-					return err
-				}
-				planned = append(planned, entry)
+			planned, err := session.PlanRm(ctx, args...)
+			if err != nil {
+				return err
 			}
 			if globalJSON {
 				items := toEntriesJSON(planned)

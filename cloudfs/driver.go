@@ -82,7 +82,7 @@ type BatchCopier interface {
 
 // DirCacheStore persists directory listings across CLI invocations.
 type DirCacheStore interface {
-	GetDir(scope, dirID string) ([]Entry, bool)
+	GetDir(scope, dirID string) ([]Entry, time.Time, bool)
 	SetDir(scope, dirID string, entries []Entry, ttl time.Duration)
 	InvalidateDirs(scope string, dirIDs ...string)
 	ClearScope(scope string)

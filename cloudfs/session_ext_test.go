@@ -241,21 +241,33 @@ func TestMvCpAndFlattenUseBatchWithoutExtraStats(t *testing.T) {
 	}
 }
 
+type memDirCacheItem struct {
+	entries   []Entry
+	expiresAt time.Time
+}
+
 type memDirCacheStore struct {
-	data map[string]map[string][]Entry
+	data map[string]map[string]memDirCacheItem
+	now  func() time.Time
 }
 
 func newMemDirCacheStore() *memDirCacheStore {
-	return &memDirCacheStore{data: make(map[string]map[string][]Entry)}
+	return &memDirCacheStore{
+		data: make(map[string]map[string]memDirCacheItem),
+		now:  time.Now,
+	}
 }
 
-func (m *memDirCacheStore) GetDir(scope, dirID string) ([]Entry, bool) {
+func (m *memDirCacheStore) GetDir(scope, dirID string) ([]Entry, time.Time, bool) {
 	sc, ok := m.data[scope]
 	if !ok {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	entries, ok := sc[dirID]
-	return cloneEntries(entries), ok
+	item, ok := sc[dirID]
+	if !ok || !m.now().Before(item.expiresAt) {
+		return nil, time.Time{}, false
+	}
+	return cloneEntries(item.entries), item.expiresAt, true
 }
 
 func (m *memDirCacheStore) SetDir(scope, dirID string, entries []Entry, ttl time.Duration) {
@@ -264,9 +276,12 @@ func (m *memDirCacheStore) SetDir(scope, dirID string, entries []Entry, ttl time
 		return
 	}
 	if _, ok := m.data[scope]; !ok {
-		m.data[scope] = make(map[string][]Entry)
+		m.data[scope] = make(map[string]memDirCacheItem)
 	}
-	m.data[scope][dirID] = cloneEntries(entries)
+	m.data[scope][dirID] = memDirCacheItem{
+		entries:   cloneEntries(entries),
+		expiresAt: m.now().Add(ttl),
+	}
 }
 
 func (m *memDirCacheStore) InvalidateDirs(scope string, dirIDs ...string) {
@@ -281,8 +296,12 @@ func (m *memDirCacheStore) ClearScope(scope string) {
 }
 
 func (m *memDirCacheStore) FindEntryByID(scope, entryID string) (Entry, bool) {
-	for _, entries := range m.data[scope] {
-		for _, e := range entries {
+	now := m.now()
+	for _, item := range m.data[scope] {
+		if !now.Before(item.expiresAt) {
+			continue
+		}
+		for _, e := range item.entries {
 			if e.ID == entryID {
 				return e, true
 			}
@@ -382,5 +401,126 @@ func TestCdRejectsIDRefAndTracksCwdChainOnMutations(t *testing.T) {
 	}
 	if s2.Pwd() != "/" || s2.Cwd().ID != "0" {
 		t.Fatalf("expected reset to / after deleting ancestor by id, got pwd=%q cwd=%+v", s2.Pwd(), s2.Cwd())
+	}
+}
+
+func TestRootProtectionAcrossMutations(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	for _, target := range []string{"/", "id:0"} {
+		if _, err := s.Rename(ctx, target, "renamed"); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("Rename(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+		if _, err := s.PlanMv(ctx, "/anime", target); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("PlanMv(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+		if _, err := s.Mv(ctx, "/anime", target); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("Mv(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+		if err := s.Cp(ctx, "/anime", target); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("Cp(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+		if _, err := s.PlanRm(ctx, target); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("PlanRm(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+		if _, err := s.RmEntries(ctx, target); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("RmEntries(%s): expected ErrInvalidPath, got %v", target, err)
+		}
+	}
+}
+
+func TestPlanRmDeduplicatesAndMatchesRmEntries(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	planned, err := s.PlanRm(ctx, "/notes.txt", "id:2", "/notes.txt", "/anime/episode.mkv")
+	if err != nil {
+		t.Fatalf("PlanRm: %v", err)
+	}
+	if len(planned) != 2 || planned[0].ID != "2" || planned[1].ID != "4" {
+		t.Fatalf("unexpected planned: %+v", planned)
+	}
+	if len(d.deleteBatches) != 0 {
+		t.Fatalf("PlanRm must not delete, got batches=%v", d.deleteBatches)
+	}
+}
+
+func TestRmDirectoryInvalidatesCachedDescendantDirs(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	store := newMemDirCacheStore()
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	s.SetDirCacheStore(store, "115:u1:0")
+
+	// Warm cache for /, /anime (id:1), and /anime/sub (id:3).
+	if _, err := s.Ls(ctx, "/anime/sub"); err != nil {
+		t.Fatalf("Ls(/anime/sub): %v", err)
+	}
+	if _, err := s.RmEntries(ctx, "/anime"); err != nil {
+		t.Fatalf("RmEntries(/anime): %v", err)
+	}
+	// Simulate provider-side recursive delete so Stat("3") returns ErrNotFound.
+	delete(d.entries, "3")
+	beforeStats := d.statCalls
+	// Cached descendant entry must no longer resolve from memory or persisted cache.
+	if _, _, err := s.Resolve(ctx, "id:3"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for deleted descendant id:3, got %v", err)
+	}
+	if d.statCalls != beforeStats+1 {
+		t.Fatalf("expected cache miss calling Stat for id:3, before=%d after=%d", beforeStats, d.statCalls)
+	}
+	if _, _, ok := store.GetDir("115:u1:0", "3"); ok {
+		t.Fatal("expected persisted cache for deleted descendant dir 3 to be cleared")
+	}
+}
+
+func TestListDirCachedPreservesPersistedExpiry(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	now := time.Now()
+	store := newMemDirCacheStore()
+	store.now = func() time.Time { return now }
+
+	s1, _ := NewSession(ctx, d)
+	s1.now = func() time.Time { return now }
+	s1.SetListCacheTTL(30 * time.Second)
+	s1.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s1.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s1.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 {
+		t.Fatalf("expected 1 list call, got %d", d.listCalls["0"])
+	}
+
+	// Advance clock by 25s; persisted entry has only 5s left.
+	now = now.Add(25 * time.Second)
+	s2, _ := NewSession(ctx, d)
+	s2.now = func() time.Time { return now }
+	s2.SetListCacheTTL(30 * time.Second)
+	s2.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s2.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s2.Ls hit: %v", err)
+	}
+	if d.listCalls["0"] != 1 {
+		t.Fatalf("expected persisted cache hit at +25s, got %d", d.listCalls["0"])
+	}
+
+	// Advance another 6s (+31s total): memory entry imported from store must expire!
+	now = now.Add(6 * time.Second)
+	if _, err := s2.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s2.Ls after expiry: %v", err)
+	}
+	if d.listCalls["0"] != 2 {
+		t.Fatalf("expected memory entry to expire with persisted TTL at +31s, got %d", d.listCalls["0"])
 	}
 }

@@ -1,3 +1,20 @@
+# v0.4.0
+
+## 变动
+
+### 命令精简
+- `doctor`、`quota`、`config show`、`auth status` 合并为 `status [--local] [--show-config]`；`rss preview` 并入 `rss run --dry-run`；`fs batch-rename` 并入 `fs rename --map/--stdin`；`status` 对代理凭据与 RSS URL 敏感参数脱敏。
+- 删除 `fs pwd`、`fs search-mv`、`fs star`、`fs label` 及对应接口，以及无效参数 `--page-size`、`--op-rate-limit-*`、`fs rm --force`；无子命令的 `fs`、`rss`、`auth` 直接显示帮助。
+
+### `fs` 能力与缓存
+- `fs` 目标与 `magnet --dir` 支持 `id:<fid>` 直达（未命中缓存时回退 `Stat`），写入类操作拒绝根目录作为源。
+- `mv / cp / rm / flatten` 改用 115 批量接口（50 项/批）；`rm / mv / cp` 先解析目标后执行，路径错误零副作用；`flatten` 自底向上删除空目录；删除目录时清空缓存 scope。
+- 新增 SQLite 目录缓存 `fs_dir_cache`（按 `115:<UID>:<rootID>` 隔离，默认 30s，`--cache-ttl` 替代 `--list-cache-ttl`，`0`/`--no-cache` 关闭）；缓存 115 客户端版本号 24h。
+- 启动前校验 `UID/CID/SEID`；`fs shell` 的 cwd 改为按目录链跟踪，使用 `id:<fid>` 移走或删除 cwd 时正确回退根目录。
+
+### 文档
+- 删除过时的设计与提案文档，重写 `docs/architecture.md`，用法统一收敛到 `docs/cli-usage.md`，同步更新 `docs/README.md` 与 `SKILL.md`。
+
 # v0.3.0
 
 ## 变动

@@ -39,6 +39,31 @@ func TestSanitizeHeadersMasksSensitiveKeys(t *testing.T) {
 	}
 }
 
+func TestSanitizeProxyURLAndSanitizeURL(t *testing.T) {
+	if got := SanitizeProxyURL("http://alice:s3cr3t@proxy.local:8080"); got != "http://***@proxy.local:8080" {
+		t.Fatalf("SanitizeProxyURL = %q, want http://***@proxy.local:8080", got)
+	}
+	if got := SanitizeProxyURL("http://proxy.local:8080"); got != "http://proxy.local:8080" {
+		t.Fatalf("SanitizeProxyURL no-auth altered: %q", got)
+	}
+	if got := SanitizeProxyURL("   "); got != "" {
+		t.Fatalf("SanitizeProxyURL empty = %q", got)
+	}
+
+	rawRSS := "https://user:pass@mikanani.me/RSS/Bangumi?bangumiId=1&token=supersecret&passkey=pk123"
+	gotRSS := SanitizeURL(rawRSS)
+	if strings.Contains(gotRSS, "supersecret") || strings.Contains(gotRSS, "pk123") || strings.Contains(gotRSS, "user:pass") {
+		t.Fatalf("SanitizeURL leaked secrets: %q", gotRSS)
+	}
+	if !strings.Contains(gotRSS, "bangumiId=1") || !strings.Contains(gotRSS, "token=REDACTED") || !strings.Contains(gotRSS, "passkey=REDACTED") {
+		t.Fatalf("SanitizeURL unexpected output: %q", gotRSS)
+	}
+	plain := "https://mikanani.me/RSS/Bangumi?bangumiId=1"
+	if got := SanitizeURL(plain); got != plain {
+		t.Fatalf("SanitizeURL altered non-sensitive URL: got %q want %q", got, plain)
+	}
+}
+
 func TestResolveCookieTargetAndAtomicWrite(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")

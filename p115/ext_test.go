@@ -71,6 +71,46 @@ func TestResolveAppVersionCachesInSQLite(t *testing.T) {
 	if got := resolveAppVersion(st, true); got != "27.0.9" || calls != 2 {
 		t.Fatalf("skipCache resolve = (%q, calls=%d), want (27.0.9, 2)", got, calls)
 	}
+
+	// skipCache must neither read nor write app_meta.
+	st2, err := store.NewWithPath(filepath.Join(t.TempDir(), "ver-nocache.sqlite"))
+	if err != nil {
+		t.Fatalf("NewWithPath st2: %v", err)
+	}
+	defer st2.Close()
+	if got := resolveAppVersion(st2, true); got != "27.0.9" || calls != 3 {
+		t.Fatalf("skipCache fresh resolve = (%q, calls=%d), want (27.0.9, 3)", got, calls)
+	}
+	if val, ok, err := st2.GetMeta(appVersionCacheKey); err != nil || ok || val != "" {
+		t.Fatalf("expected skipCache not to write app_meta, got val=%q ok=%v err=%v", val, ok, err)
+	}
+}
+
+func TestNewAgentRejectsMissingCookieFieldsBeforeDBOrFetch(t *testing.T) {
+	prevDB := databasePath
+	prevFetch := fetchAppVersionFunc
+	defer func() {
+		databasePath = prevDB
+		fetchAppVersionFunc = prevFetch
+	}()
+
+	dbPath := filepath.Join(t.TempDir(), "sub", "should-not-exist.sqlite")
+	databasePath = dbPath
+	fetchCalls := 0
+	fetchAppVersionFunc = func() (string, error) {
+		fetchCalls++
+		return "99.0.0", nil
+	}
+
+	if _, err := NewAgent("UID=123456_A1"); !errors.Is(err, cloudfs.ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired, got %v", err)
+	}
+	if fetchCalls != 0 {
+		t.Fatalf("expected no app version fetch, got %d", fetchCalls)
+	}
+	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected DB file not created, stat err=%v", err)
+	}
 }
 
 func TestUploadErrorMappingAndValidation(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -13,7 +14,10 @@ import (
 )
 
 type Store struct {
-	DBInstance *sql.DB
+	DBInstance    *sql.DB
+	pruneMu       sync.Mutex
+	lastMetaPrune time.Time
+	lastDirPrune  time.Time
 }
 
 // New creates a new Store instance with the given database connection.
@@ -53,6 +57,12 @@ func NewWithPath(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	_, _ = db.Exec("PRAGMA journal_mode = WAL")
+	_, _ = db.Exec("PRAGMA synchronous = NORMAL")
 	if err := initSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err

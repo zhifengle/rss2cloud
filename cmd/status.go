@@ -28,6 +28,7 @@ var statusCmd = &cobra.Command{
 
 		dbWritable, dbErr := checkDBWritable(cfg.Database.Path)
 		cookieMeta := config.InspectCookieMetadata(cfg.Auth.Cookies)
+		sanitizedProxy := config.SanitizeProxyURL(cfg.Proxy.HTTP)
 
 		data := map[string]any{
 			"config_source": map[string]any{
@@ -41,7 +42,7 @@ var statusCmd = &cobra.Command{
 				"writable": dbWritable,
 			},
 			"proxy": map[string]any{
-				"http": cfg.Proxy.HTTP,
+				"http": sanitizedProxy,
 			},
 			"rss_site_count": len(cfg.RSS),
 			"cookie":         cookieMeta,
@@ -58,6 +59,15 @@ var statusCmd = &cobra.Command{
 					"https_agent": site.HttpsAgent,
 					"headers":     config.SanitizeHeaders(site.Headers),
 				}
+			}
+			sanitizedRSS := make(map[string][]config.RssConfig, len(cfg.RSS))
+			for host, items := range cfg.RSS {
+				copied := make([]config.RssConfig, len(items))
+				for i, item := range items {
+					item.Url = config.SanitizeURL(item.Url)
+					copied[i] = item
+				}
+				sanitizedRSS[host] = copied
 			}
 			configData = map[string]any{
 				"sources": map[string]any{
@@ -83,9 +93,9 @@ var statusCmd = &cobra.Command{
 					"cooldown_max_ms": cfg.P115.CooldownMaxMs,
 				},
 				"proxy": map[string]any{
-					"http": cfg.Proxy.HTTP,
+					"http": sanitizedProxy,
 				},
-				"rss":   cfg.RSS,
+				"rss":   sanitizedRSS,
 				"sites": sites,
 			}
 			data["config"] = configData
@@ -114,7 +124,7 @@ var statusCmd = &cobra.Command{
 		}
 		fmt.Fprintf(outWriter(), "config: %s\n", fallbackString(source.TOMLPath, "(auto/legacy)"))
 		fmt.Fprintf(outWriter(), "db:     %s (writable=%v)\n", cfg.Database.Path, dbWritable)
-		fmt.Fprintf(outWriter(), "proxy:  %s\n", fallbackString(cfg.Proxy.HTTP, "(none)"))
+		fmt.Fprintf(outWriter(), "proxy:  %s\n", fallbackString(sanitizedProxy, "(none)"))
 		fmt.Fprintf(outWriter(), "cookie: present=%v keys=%v user=%s\n", cookieMeta.Present, cookieMeta.Keys, cookieMeta.UserIDMasked)
 		if quotaAny, ok := data["quota"]; ok {
 			// Print concise auth and storage quota summary.

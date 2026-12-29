@@ -214,3 +214,51 @@ func TestBatchRenameDryRunCycleAndRollback(t *testing.T) {
 		t.Fatalf("unexpected rollback map: %+v", applied.Rollback)
 	}
 }
+
+func TestBatchRenameByIDPreservesCwdAndRejectsRoot(t *testing.T) {
+	ctx := context.Background()
+	fd := newFakeDriver()
+	fd.entries["20"] = Entry{ID: "20", ParentID: "0", Name: "rootfile.mkv", Type: EntryTypeFile}
+	fd.children["0"] = append(fd.children["0"], "20")
+	d := &batchRenameFakeDriver{fakeDriver: fd}
+
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	// Root cwd must remain "/" after ID-based BatchRename.
+	if _, err := s.BatchRename(ctx, []BatchRenameInput{{ID: "20", NewName: "renamed.mkv"}}, false); err != nil {
+		t.Fatalf("BatchRename at root: %v", err)
+	}
+	if s.Pwd() != "/" {
+		t.Fatalf("expected cwd '/' after root ID rename, got %q", s.Pwd())
+	}
+
+	// Nested cwd must remain unchanged for unrelated ID rename.
+	if _, err := s.Cd(ctx, "/anime/sub"); err != nil {
+		t.Fatalf("Cd(/anime/sub): %v", err)
+	}
+	if _, err := s.BatchRename(ctx, []BatchRenameInput{{ID: "20", NewName: "renamed2.mkv"}}, false); err != nil {
+		t.Fatalf("BatchRename unrelated from nested cwd: %v", err)
+	}
+	if s.Pwd() != "/anime/sub" {
+		t.Fatalf("expected cwd '/anime/sub', got %q", s.Pwd())
+	}
+
+	// Ancestor ID rename updates cwdChain segment properly.
+	if _, err := s.BatchRename(ctx, []BatchRenameInput{{ID: "1", NewName: "shows"}}, false); err != nil {
+		t.Fatalf("BatchRename ancestor by ID: %v", err)
+	}
+	if s.Pwd() != "/shows/sub" {
+		t.Fatalf("expected cwd '/shows/sub', got %q", s.Pwd())
+	}
+
+	// Root protection for both path and ID.
+	if _, err := s.BatchRename(ctx, []BatchRenameInput{{Path: "/", NewName: "newroot"}}, false); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for root path, got %v", err)
+	}
+	if _, err := s.BatchRename(ctx, []BatchRenameInput{{ID: "0", NewName: "newroot"}}, false); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for root ID, got %v", err)
+	}
+}

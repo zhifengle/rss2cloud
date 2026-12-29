@@ -106,7 +106,7 @@ var fsRenameCmd = &cobra.Command{
 			}
 			if !fsRenameDryRun {
 				if err := saveRenameRollback(fsRenameSaveRollback, res.Rollback); err != nil {
-					return err
+					return fmt.Errorf("rename applied, but failed to write rollback file %s: %w", fsRenameSaveRollback, err)
 				}
 			}
 			if globalJSON {
@@ -133,39 +133,41 @@ var fsRenameCmd = &cobra.Command{
 			return err
 		}
 
-		if fsRenameDryRun || fsRenameSaveRollback != "" {
+		if fsRenameDryRun {
 			item := cloudfs.BatchRenameInput{NewName: args[1]}
 			if id, ok := cloudfs.ParseEntryIDRef(args[0]); ok {
 				item.ID = id
 			} else {
 				item.Path = args[0]
 			}
-			res, err := session.BatchRename(ctx, []cloudfs.BatchRenameInput{item}, fsRenameDryRun)
+			res, err := session.BatchRename(ctx, []cloudfs.BatchRenameInput{item}, true)
 			if err != nil {
 				return err
-			}
-			if !fsRenameDryRun {
-				if err := saveRenameRollback(fsRenameSaveRollback, res.Rollback); err != nil {
-					return err
-				}
 			}
 			if globalJSON {
 				writeJSONSuccess(cmd, res)
 				return nil
 			}
-			if fsRenameDryRun {
-				fmt.Fprintf(outWriter(), "rename plan: %d planned, %d skipped, %d conflict(s)\n",
-					len(res.Planned), len(res.Skipped), len(res.Conflicts))
-				return nil
-			}
-			fmt.Fprintf(outWriter(), "rename applied: %d renamed, %d skipped\n",
-				len(res.Applied), len(res.Skipped))
+			fmt.Fprintf(outWriter(), "rename plan: %d planned, %d skipped, %d conflict(s)\n",
+				len(res.Planned), len(res.Skipped), len(res.Conflicts))
 			return nil
 		}
 
+		var oldEntry cloudfs.Entry
+		if fsRenameSaveRollback != "" {
+			oldEntry, _, err = session.Resolve(ctx, args[0])
+			if err != nil {
+				return err
+			}
+		}
 		entry, err := session.Rename(ctx, args[0], args[1])
 		if err != nil {
 			return err
+		}
+		if fsRenameSaveRollback != "" && oldEntry.Name != entry.Name {
+			if err := saveRenameRollback(fsRenameSaveRollback, map[string]string{oldEntry.ID: oldEntry.Name}); err != nil {
+				return fmt.Errorf("rename applied, but failed to write rollback file %s: %w", fsRenameSaveRollback, err)
+			}
 		}
 		if globalJSON {
 			writeJSONSuccess(cmd, toEntryJSON(entry))

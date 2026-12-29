@@ -122,10 +122,13 @@ cookies = "UID=98765432_A1; CID=supersecretcid; SEID=supersecretseid"
 [database]
 path = %q
 
+[proxy]
+http = "http://proxyuser:proxypass@proxy.local:8080"
+
 [[rss]]
 site = "mikanani.me"
 name = "frieren"
-url = "https://mikanani.me/RSS/Bangumi?bangumiId=1"
+url = "https://mikanani.me/RSS/Bangumi?bangumiId=1&token=rsssecret99"
 
 [sites."mikanani.me"]
 https_agent = true
@@ -142,8 +145,11 @@ User-Agent = "rss2cloud-test"
 	if code != ExitOK {
 		t.Fatalf("status --local exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
-	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "supersecretseid") {
-		t.Fatalf("status --local leaked plaintext cookie: %s", stdout.String())
+	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "supersecretseid") || strings.Contains(stdout.String(), "proxypass") || strings.Contains(stdout.String(), "proxyuser") {
+		t.Fatalf("status --local leaked plaintext secret: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "proxy.local:8080") {
+		t.Fatalf("status --local dropped proxy host: %s", stdout.String())
 	}
 
 	stdout.Reset()
@@ -152,11 +158,25 @@ User-Agent = "rss2cloud-test"
 	if code != ExitOK {
 		t.Fatalf("status --show-config exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
-	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "secret_site_cookie") {
+	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "secret_site_cookie") || strings.Contains(stdout.String(), "proxypass") || strings.Contains(stdout.String(), "rsssecret99") {
 		t.Fatalf("status --show-config leaked plaintext secrets: %s", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "rss2cloud-test") {
-		t.Fatalf("status --show-config dropped non-sensitive header: %s", stdout.String())
+	if !strings.Contains(stdout.String(), "rss2cloud-test") || !strings.Contains(stdout.String(), "bangumiId=1") || !strings.Contains(stdout.String(), "proxy.local:8080") {
+		t.Fatalf("status --show-config dropped non-sensitive fields: %s", stdout.String())
+	}
+
+	// Text mode also masks proxy credentials.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWith([]string{"status", "--local", "--config", cfgPath}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("status --local text exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "proxypass") || strings.Contains(stdout.String(), "proxyuser") {
+		t.Fatalf("status --local text leaked proxy credentials: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "proxy.local:8080") {
+		t.Fatalf("status --local text dropped proxy host: %s", stdout.String())
 	}
 }
 

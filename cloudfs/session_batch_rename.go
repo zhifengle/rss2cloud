@@ -79,12 +79,21 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 		case in.Path != "":
 			entry, entryPath, err = s.Resolve(ctx, in.Path)
 		case in.ID != "":
+			if in.ID == s.root.ID {
+				return result, ErrInvalidPath
+			}
 			entry, err = s.driver.Stat(ctx, in.ID)
+			if err == nil {
+				entryPath = "id:" + entry.ID
+			}
 		default:
 			return result, fmt.Errorf("%w: missing path or id", ErrInvalidPath)
 		}
 		if err != nil {
 			return result, err
+		}
+		if entry.ID == s.root.ID {
+			return result, ErrInvalidPath
 		}
 		if _, dup := seenIDs[entry.ID]; dup {
 			conflictingIDs[entry.ID] = struct{}{}

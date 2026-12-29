@@ -285,6 +285,9 @@ func (s *Session) Rename(ctx context.Context, target, newName string) (Entry, er
 	if err != nil {
 		return Entry{}, err
 	}
+	if entry.ID == s.root.ID {
+		return Entry{}, ErrInvalidPath
+	}
 	result, err := s.driver.Rename(ctx, entry.ID, newName)
 	if err != nil {
 		return Entry{}, err
@@ -381,6 +384,9 @@ func (s *Session) planMvResolved(ctx context.Context, targetDir string, sources 
 		srcEntry, srcPath, err := s.Resolve(ctx, src)
 		if err != nil {
 			return MovePlan{}, nil, err
+		}
+		if srcEntry.ID == s.root.ID {
+			return MovePlan{}, nil, ErrInvalidPath
 		}
 		if srcEntry.ParentID != target.ID {
 			if existing, ok := existingByName[srcEntry.Name]; ok {
@@ -493,6 +499,9 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 	resolved := make([]resolvedCopyTarget, 0, len(sources))
 	for _, src := range sources {
 		if id, ok := ParseEntryIDRef(src); ok {
+			if id == s.root.ID {
+				return ErrInvalidPath
+			}
 			if e, hit := s.findCachedEntryByID(id); hit {
 				resolved = append(resolved, resolvedCopyTarget{raw: src, entry: e})
 			} else {
@@ -503,6 +512,9 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 		srcEntry, _, err := s.Resolve(ctx, src)
 		if err != nil {
 			return err
+		}
+		if srcEntry.ID == s.root.ID {
+			return ErrInvalidPath
 		}
 		resolved = append(resolved, resolvedCopyTarget{raw: src, entry: srcEntry})
 	}
@@ -553,28 +565,33 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 	return nil
 }
 
-func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, error) {
-	type resolvedRmTarget struct {
-		raw   string
-		path  string
-		entry Entry
-	}
+type resolvedRmTarget struct {
+	raw   string
+	path  string
+	entry Entry
+}
+
+func (s *Session) resolveRmTargets(ctx context.Context, statUncachedIDs bool, targets ...string) ([]resolvedRmTarget, bool, error) {
 	seen := make(map[string]struct{}, len(targets))
 	resolved := make([]resolvedRmTarget, 0, len(targets))
 	needClearScope := false
 
-	// Phase 1: resolve all targets before mutating so a late invalid path
-	// aborts with zero side effects and cached listings do not expire mid-delete.
 	for _, target := range targets {
 		if id, ok := ParseEntryIDRef(target); ok {
 			if id == s.root.ID {
-				return nil, ErrInvalidPath
+				return nil, false, ErrInvalidPath
 			}
 			if _, dup := seen[id]; dup {
 				continue
 			}
 			seen[id] = struct{}{}
 			if e, hit := s.findCachedEntryByID(id); hit {
+				resolved = append(resolved, resolvedRmTarget{raw: target, path: "id:" + id, entry: e})
+			} else if statUncachedIDs {
+				e, err := s.driver.Stat(ctx, id)
+				if err != nil {
+					return nil, false, err
+				}
 				resolved = append(resolved, resolvedRmTarget{raw: target, path: "id:" + id, entry: e})
 			} else {
 				resolved = append(resolved, resolvedRmTarget{raw: target, path: "id:" + id, entry: Entry{ID: id}})
@@ -584,13 +601,39 @@ func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, er
 		}
 		entry, entryPath, err := s.Resolve(ctx, target)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if entry.ID == s.root.ID {
+			return nil, false, ErrInvalidPath
 		}
 		if _, dup := seen[entry.ID]; dup {
 			continue
 		}
 		seen[entry.ID] = struct{}{}
 		resolved = append(resolved, resolvedRmTarget{raw: target, path: entryPath, entry: entry})
+	}
+	return resolved, needClearScope, nil
+}
+
+// PlanRm resolves and deduplicates deletion targets without mutating.
+func (s *Session) PlanRm(ctx context.Context, targets ...string) ([]Entry, error) {
+	resolved, _, err := s.resolveRmTargets(ctx, true, targets...)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(resolved))
+	for _, item := range resolved {
+		entries = append(entries, item.entry)
+	}
+	return entries, nil
+}
+
+func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, error) {
+	// Phase 1: resolve all targets before mutating so a late invalid path
+	// aborts with zero side effects and cached listings do not expire mid-delete.
+	resolved, needClearScope, err := s.resolveRmTargets(ctx, false, targets...)
+	if err != nil {
+		return nil, err
 	}
 
 	deleted := make([]Entry, 0, len(resolved))
@@ -628,6 +671,9 @@ func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, er
 			for _, item := range chunk {
 				affectedDirIDs[item.entry.ParentID] = struct{}{}
 				affectedDirIDs[item.entry.ID] = struct{}{}
+				if item.entry.IsDir() {
+					needClearScope = true
+				}
 				deleted = append(deleted, item.entry)
 				s.invalidateCwdIfAffected(item.entry.ID, item.path)
 			}
@@ -644,6 +690,9 @@ func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, er
 		}
 		affectedDirIDs[item.entry.ParentID] = struct{}{}
 		affectedDirIDs[item.entry.ID] = struct{}{}
+		if item.entry.IsDir() {
+			needClearScope = true
+		}
 		deleted = append(deleted, item.entry)
 		// If cwd or an ancestor was deleted, fall back to root.
 		s.invalidateCwdIfAffected(item.entry.ID, item.path)
@@ -687,7 +736,7 @@ func (s *Session) refreshCwdAfterRename(renamedID, renamedPath, newName string) 
 			return
 		}
 	}
-	if renamedPath == "/" || strings.HasPrefix(renamedPath, "id:") {
+	if renamedPath == "" || renamedPath == "/" || strings.HasPrefix(renamedPath, "id:") {
 		return
 	}
 	isCwdItself := s.cwdPath == renamedPath
@@ -732,7 +781,7 @@ func (s *Session) invalidateCwdIfAffected(affectedID, affectedPath string) {
 			}
 		}
 	}
-	if affectedPath == "/" || strings.HasPrefix(affectedPath, "id:") {
+	if affectedPath == "" || affectedPath == "/" || strings.HasPrefix(affectedPath, "id:") {
 		return
 	}
 	if s.cwdPath == affectedPath || strings.HasPrefix(s.cwdPath, affectedPath+"/") {
@@ -780,12 +829,19 @@ func (s *Session) listDirCached(ctx context.Context, dir Entry) ([]Entry, error)
 		return cloneEntries(cached.entries), nil
 	}
 	if s.listCacheTTL > 0 && s.cacheStore != nil && s.cacheScope != "" {
-		if persisted, ok := s.cacheStore.GetDir(s.cacheScope, dir.ID); ok {
-			s.listCache[dir.ID] = listCacheEntry{
-				entries:   cloneEntries(persisted),
-				expiresAt: s.now().Add(s.listCacheTTL),
+		if persisted, expiresAt, ok := s.cacheStore.GetDir(s.cacheScope, dir.ID); ok {
+			now := s.now()
+			maxExpiry := now.Add(s.listCacheTTL)
+			if expiresAt.IsZero() || expiresAt.After(maxExpiry) {
+				expiresAt = maxExpiry
 			}
-			return cloneEntries(persisted), nil
+			if now.Before(expiresAt) {
+				s.listCache[dir.ID] = listCacheEntry{
+					entries:   cloneEntries(persisted),
+					expiresAt: expiresAt,
+				}
+				return cloneEntries(persisted), nil
+			}
 		}
 	}
 	entries, err := s.driver.List(ctx, dir.ID)

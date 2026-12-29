@@ -52,19 +52,19 @@ type sqliteDirCacheAdapter struct {
 	st *store.Store
 }
 
-func (a *sqliteDirCacheAdapter) GetDir(scope, dirID string) ([]cloudfs.Entry, bool) {
+func (a *sqliteDirCacheAdapter) GetDir(scope, dirID string) ([]cloudfs.Entry, time.Time, bool) {
 	if a == nil || a.st == nil {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	raw, ok, err := a.st.GetDirCache(scope, dirID)
+	raw, expiresAt, ok, err := a.st.GetDirCache(scope, dirID)
 	if err != nil || !ok {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	var entries []cloudfs.Entry
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	return entries, true
+	return entries, expiresAt, true
 }
 
 func (a *sqliteDirCacheAdapter) SetDir(scope, dirID string, entries []cloudfs.Entry, ttl time.Duration) {
