@@ -11,7 +11,7 @@ import (
 
 // shellCommands is the fixed set of commands the shell understands.
 var shellCommands = []string{
-	"pwd", "ls", "cd", "stat", "mkdir", "rename", "mv", "cp", "flatten", "search-mv", "search_mv", "rm",
+	"pwd", "ls", "cd", "stat", "mkdir", "rename", "mv", "cp", "flatten", "rm",
 	"refresh", "help", "exit", "quit",
 }
 

@@ -2,9 +2,11 @@ package p115
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -142,23 +144,39 @@ func NewAgentByConfig() (*Agent, error) {
 }
 
 func NewAgent(cookies string) (*Agent, error) {
-	agent := newElevengoAgent()
+	storeInstance, err := store.NewWithPath(databasePath)
+	if err != nil {
+		return nil, err
+	}
+	appVer := resolveAppVersion(storeInstance, disableCache)
+	agent := newElevengoAgent(appVer)
 	cookiesMap := parseCookies(cookies)
-	err := agent.CredentialImport(&elevengo.Credential{
+	err = agent.CredentialImport(&elevengo.Credential{
 		UID: cookiesMap["UID"], CID: cookiesMap["CID"], SEID: cookiesMap["SEID"],
 		KID: cookiesMap["KID"],
 	})
 	if err != nil {
+		_ = storeInstance.Close()
 		return nil, NormalizeError(err)
-	}
-	storeInstance, err := store.NewWithPath(databasePath)
-	if err != nil {
-		return nil, err
 	}
 	return &Agent{
 		Agent:         agent,
 		StoreInstance: storeInstance,
 	}, nil
+}
+
+// CacheScope returns a cache isolation key scoped to the signed-in 115 UID and root ID.
+func (ag *Agent) CacheScope(rootID string) string {
+	if rootID == "" {
+		rootID = defaultRootID
+	}
+	var uid string
+	if ag != nil && ag.Agent != nil {
+		var cr elevengo.Credential
+		ag.Agent.CredentialExport(&cr)
+		uid = cr.UID
+	}
+	return fmt.Sprintf("115:%s:%s", uid, rootID)
 }
 
 func chunkBy[T any](items []T, chunkSize int) (chunks [][]T) {
@@ -719,15 +737,26 @@ func determineCookieSavePath() string {
 }
 
 func QrcodeLogin() (*Agent, error) {
-	agent := newElevengoAgent()
+	storeInstance, storeErr := store.NewWithPath(databasePath)
+	var appVer string
+	if storeErr == nil {
+		appVer = resolveAppVersion(storeInstance, disableCache)
+	}
+	agent := newElevengoAgent(appVer)
 	session := &elevengo.QrcodeSession{}
 	// @TODO: add option; default is tv
 	err := agent.QrcodeStart(session, option.Qrcode().LoginTv())
 	if err != nil {
+		if storeInstance != nil {
+			_ = storeInstance.Close()
+		}
 		return nil, err
 	}
 	err = DisplayQrcode(session.Image)
 	if err != nil {
+		if storeInstance != nil {
+			_ = storeInstance.Close()
+		}
 		return nil, err
 	}
 	after := time.Now().Add(2 * time.Minute)
@@ -737,13 +766,18 @@ func QrcodeLogin() (*Agent, error) {
 		if success {
 			if err := SaveCookiesWithError(agent); err != nil {
 				DisposeQrcode()
+				if storeInstance != nil {
+					_ = storeInstance.Close()
+				}
 				return nil, fmt.Errorf("save cookies: %w", err)
 			}
 			DisposeQrcode()
 
-			storeInstance, err := store.NewWithPath(databasePath)
-			if err != nil {
-				return nil, err
+			if storeInstance == nil {
+				storeInstance, err = store.NewWithPath(databasePath)
+				if err != nil {
+					return nil, err
+				}
 			}
 			return &Agent{
 				Agent:         agent,
@@ -751,16 +785,73 @@ func QrcodeLogin() (*Agent, error) {
 			}, nil
 		}
 		if err != nil && err == elevengo.ErrQrcodeCancelled {
+			if storeInstance != nil {
+				_ = storeInstance.Close()
+			}
 			return nil, errors.New("login cancelled")
 		}
 		if time.Now().After(after) {
+			if storeInstance != nil {
+				_ = storeInstance.Close()
+			}
 			return nil, errors.New("login timed out")
 		}
 	}
 }
 
-func newElevengoAgent() *elevengo.Agent {
+const (
+	appVersionCacheKey = "elevengo_app_version"
+	appVersionCacheTTL = 24 * time.Hour
+	appVersionEndpoint = "https://appversion.115.com/1/web/1.0/api/getMultiVer"
+)
+
+var fetchAppVersionFunc = fetchLatestAppVersion
+
+func fetchLatestAppVersion() (string, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(appVersionEndpoint)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("app version endpoint HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data map[string]struct {
+			VersionCode string `json:"version_code"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	if entry, ok := payload.Data["PC-115chrome"]; ok && entry.VersionCode != "" {
+		return entry.VersionCode, nil
+	}
+	return "", errors.New("PC-115chrome version missing from app version response")
+}
+
+func resolveAppVersion(st *store.Store, skipCache bool) string {
+	if !skipCache && st != nil {
+		if ver, ok, err := st.GetMeta(appVersionCacheKey); err == nil && ver != "" && ok {
+			return ver
+		}
+	}
+	ver, err := fetchAppVersionFunc()
+	if err != nil || ver == "" {
+		return ""
+	}
+	if st != nil {
+		_ = st.SetMeta(appVersionCacheKey, ver, appVersionCacheTTL)
+	}
+	return ver
+}
+
+func newElevengoAgent(appVer string) *elevengo.Agent {
 	opts := option.Agent()
+	if appVer != "" {
+		opts.WithVersion(appVer)
+	}
 	if cooldownMinMs > 0 || cooldownMaxMs > 0 {
 		minMs := cooldownMinMs
 		maxMs := cooldownMaxMs

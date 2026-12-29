@@ -59,8 +59,8 @@ func filterAndSortEntries(entries []cloudfs.Entry, dirsOnly, filesOnly bool, sor
 }
 
 var fsLsCmd = &cobra.Command{
-	Use:   "ls [path]",
-	Short: "List directory contents",
+	Use:   "ls [target]",
+	Short: "List directory contents (accepts path or id:<fid>)",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if fsLsDirsOnly && fsLsFilesOnly {

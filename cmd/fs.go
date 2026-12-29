@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,32 +12,30 @@ import (
 	"github.com/zhifengle/rss2cloud/p115"
 	"github.com/zhifengle/rss2cloud/request"
 	"github.com/zhifengle/rss2cloud/rsssite"
+	"github.com/zhifengle/rss2cloud/store"
 )
 
 // fs-level shared flags
 var (
-	fsCwd              string
-	fsRootID           string
-	fsPageSize         int
-	fsOpRateLimitMinMs int
-	fsOpRateLimitMaxMs int
-	fsListCacheTTL     time.Duration
+	fsCwd      string
+	fsRootID   string
+	fsCacheTTL time.Duration
 )
 
 var fsCmd = &cobra.Command{
 	Use:   "fs",
-	Short: "Cloud filesystem operations",
+	Short: "Cloud filesystem operations (targets accept paths or id:<fid>)",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
+	},
 }
 
 func init() {
 	fsCmd.PersistentFlags().StringVar(&fsCwd, "cwd", "", "starting working directory (default /)")
 	fsCmd.PersistentFlags().StringVar(&fsRootID, "root-id", "", "override provider logical root ID")
-	fsCmd.PersistentFlags().IntVar(&fsPageSize, "page-size", 0, "list page size hint")
-	fsCmd.PersistentFlags().IntVar(&fsOpRateLimitMinMs, "op-rate-limit-min-ms", 0, "operation rate limit minimum cooldown (ms)")
-	fsCmd.PersistentFlags().IntVar(&fsOpRateLimitMaxMs, "op-rate-limit-max-ms", 0, "operation rate limit maximum cooldown (ms)")
-	fsCmd.PersistentFlags().DurationVar(&fsListCacheTTL, "list-cache-ttl", cloudfs.DefaultListCacheTTL, "directory list cache TTL (0 disables caching)")
+	fsCmd.PersistentFlags().DurationVar(&fsCacheTTL, "cache-ttl", cloudfs.DefaultListCacheTTL, "directory listing cache TTL across memory and SQLite (0 disables)")
 
-	fsCmd.AddCommand(fsPwdCmd)
 	fsCmd.AddCommand(fsLsCmd)
 	fsCmd.AddCommand(fsStatCmd)
 	fsCmd.AddCommand(fsMkdirCmd)
@@ -45,13 +44,77 @@ func init() {
 	fsCmd.AddCommand(fsRmCmd)
 	fsCmd.AddCommand(fsCpCmd)
 	fsCmd.AddCommand(fsFlattenCmd)
-	fsCmd.AddCommand(fsSearchMvCmd)
 
 	rootCmd.AddCommand(fsCmd)
 }
 
+type sqliteDirCacheAdapter struct {
+	st *store.Store
+}
+
+func (a *sqliteDirCacheAdapter) GetDir(scope, dirID string) ([]cloudfs.Entry, bool) {
+	if a == nil || a.st == nil {
+		return nil, false
+	}
+	raw, ok, err := a.st.GetDirCache(scope, dirID)
+	if err != nil || !ok {
+		return nil, false
+	}
+	var entries []cloudfs.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, false
+	}
+	return entries, true
+}
+
+func (a *sqliteDirCacheAdapter) SetDir(scope, dirID string, entries []cloudfs.Entry, ttl time.Duration) {
+	if a == nil || a.st == nil {
+		return
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return
+	}
+	_ = a.st.SetDirCache(scope, dirID, raw, ttl)
+}
+
+func (a *sqliteDirCacheAdapter) InvalidateDirs(scope string, dirIDs ...string) {
+	if a == nil || a.st == nil {
+		return
+	}
+	_ = a.st.DeleteDirCache(scope, dirIDs...)
+}
+
+func (a *sqliteDirCacheAdapter) ClearScope(scope string) {
+	if a == nil || a.st == nil {
+		return
+	}
+	_ = a.st.ClearDirCache(scope)
+}
+
+func (a *sqliteDirCacheAdapter) FindEntryByID(scope, entryID string) (cloudfs.Entry, bool) {
+	if a == nil || a.st == nil {
+		return cloudfs.Entry{}, false
+	}
+	blobs, err := a.st.ListValidDirCache(scope)
+	if err != nil {
+		return cloudfs.Entry{}, false
+	}
+	for _, raw := range blobs {
+		var entries []cloudfs.Entry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.ID == entryID {
+				return e, true
+			}
+		}
+	}
+	return cloudfs.Entry{}, false
+}
+
 // initFsSession initialises a p115.Agent and returns a cloudfs.Session.
-// It reuses the top-level cookies/qrLogin flags already defined in rss2cloud.go.
 func initFsSession(ctx context.Context, cmd *cobra.Command) (*cloudfs.Session, error) {
 	cliParams := buildCLIParams(cmd)
 	cfg, source, err := config.LoadWithOptions(cliParams, config.LoadOptions{Auth: true, Sites: true})
@@ -97,22 +160,23 @@ func initFsSession(ctx context.Context, cmd *cobra.Command) (*cloudfs.Session, e
 		return nil, err
 	}
 
-	var opLimiter cloudfs.Limiter
-	if fsOpRateLimitMinMs > 0 || fsOpRateLimitMaxMs > 0 {
-		opLimiter = p115.NewOperationLimiter(fsOpRateLimitMinMs, fsOpRateLimitMaxMs)
-	}
-	opt := p115.FileSystemOption{
-		RootID:           fsRootID,
-		PageSize:         fsPageSize,
-		OperationLimiter: opLimiter,
-	}
-	driver := agent.FileSystemWithOption(opt)
+	driver := agent.FileSystemWithOption(p115.FileSystemOption{
+		RootID: fsRootID,
+	})
 
 	session, err := cloudfs.NewSession(ctx, driver)
 	if err != nil {
 		return nil, err
 	}
-	configureSessionListCacheTTL(session, fsListCacheTTL)
+
+	effectiveTTL := fsCacheTTL
+	if cfg.P115.DisableCache || disableCache {
+		effectiveTTL = 0
+	}
+	configureSessionListCacheTTL(session, effectiveTTL)
+	if effectiveTTL > 0 && agent.StoreInstance != nil {
+		session.SetDirCacheStore(&sqliteDirCacheAdapter{st: agent.StoreInstance}, agent.CacheScope(fsRootID))
+	}
 
 	if fsCwd != "" {
 		if _, err := session.Cd(ctx, fsCwd); err != nil {
@@ -127,13 +191,4 @@ func configureSessionListCacheTTL(session *cloudfs.Session, ttl time.Duration) {
 		return
 	}
 	session.SetListCacheTTL(ttl)
-}
-
-// newOperationLimiter is re-exported here for cmd layer use.
-// The actual implementation lives in p115/filesystem.go.
-func newOperationLimiter(minMs, maxMs int) cloudfs.Limiter {
-	if minMs <= 0 && maxMs <= 0 {
-		return nil
-	}
-	return p115.NewOperationLimiter(minMs, maxMs)
 }

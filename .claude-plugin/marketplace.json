@@ -8,7 +8,7 @@
     {
       "name": "rss2cloud",
       "source": "./",
-      "description": "Operate 115 cloud storage, RSS/magnet offline downloads, batch rename, uploads, labels, stars, and download/play tickets via the rss2cloud CLI with unified JSON envelopes and structured exit codes."
+      "description": "Operate 115 cloud storage, RSS/magnet offline downloads, batch move/copy/delete/rename, uploads, and download/play tickets via the rss2cloud CLI with unified JSON envelopes and structured exit codes."
     }
   ]
 }

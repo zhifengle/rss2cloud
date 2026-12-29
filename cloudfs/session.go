@@ -3,12 +3,16 @@ package cloudfs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"time"
 )
 
-const DefaultListCacheTTL = 5 * time.Second
+const (
+	DefaultListCacheTTL   = 30 * time.Second
+	DefaultBatchChunkSize = 50
+)
 
 type listCacheEntry struct {
 	entries   []Entry
@@ -20,8 +24,11 @@ type Session struct {
 	root         Entry
 	cwd          Entry
 	cwdPath      string
+	cwdChain     []string
 	listCache    map[string]listCacheEntry
 	listCacheTTL time.Duration
+	cacheStore   DirCacheStore
+	cacheScope   string
 	now          func() time.Time
 }
 
@@ -68,35 +75,102 @@ func (s *Session) SetListCacheTTL(ttl time.Duration) {
 	s.Refresh()
 }
 
-func (s *Session) Refresh() {
-	s.listCache = make(map[string]listCacheEntry)
+// SetDirCacheStore attaches an optional cross-process directory listing cache.
+func (s *Session) SetDirCacheStore(store DirCacheStore, scope string) {
+	s.cacheStore = store
+	s.cacheScope = scope
 }
 
-func (s *Session) Resolve(ctx context.Context, target string) (Entry, string, error) {
+func (s *Session) Refresh() {
+	s.listCache = make(map[string]listCacheEntry)
+	if s.cacheStore != nil && s.cacheScope != "" {
+		s.cacheStore.ClearScope(s.cacheScope)
+	}
+}
+
+// ParseEntryIDRef reports whether target uses the explicit id:<digits> syntax.
+func ParseEntryIDRef(target string) (string, bool) {
+	if !strings.HasPrefix(target, "id:") {
+		return "", false
+	}
+	id := target[len("id:"):]
+	if id == "" {
+		return "", false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return "", false
+		}
+	}
+	return id, true
+}
+
+func (s *Session) findCachedEntryByID(entryID string) (Entry, bool) {
+	for _, cached := range s.listCache {
+		if !s.cacheEntryValid(cached) {
+			continue
+		}
+		for _, e := range cached.entries {
+			if e.ID == entryID {
+				return e, true
+			}
+		}
+	}
+	if s.listCacheTTL > 0 && s.cacheStore != nil && s.cacheScope != "" {
+		return s.cacheStore.FindEntryByID(s.cacheScope, entryID)
+	}
+	return Entry{}, false
+}
+
+func (s *Session) resolvePathWithChain(ctx context.Context, target string) (Entry, string, []string, error) {
 	absPath := s.absPath(target)
 	if absPath == "/" {
-		return s.root, absPath, nil
+		return s.root, absPath, nil, nil
 	}
 
 	segments := splitAbsPath(absPath)
+	chain := make([]string, 0, len(segments))
 	current := s.root
 	for _, segment := range segments {
 		// Resolve path segments from cached directory listings when available so
 		// interactive shell navigation and completion do not re-list the same dir.
 		if !current.IsDir() {
-			return Entry{}, "", ErrNotDirectory
+			return Entry{}, "", nil, ErrNotDirectory
 		}
 		next, err := s.lookupChild(ctx, current, segment)
 		if err != nil {
-			return Entry{}, "", err
+			return Entry{}, "", nil, err
 		}
+		chain = append(chain, next.ID)
 		current = next
 	}
-	return current, absPath, nil
+	return current, absPath, chain, nil
+}
+
+func (s *Session) Resolve(ctx context.Context, target string) (Entry, string, error) {
+	if id, ok := ParseEntryIDRef(target); ok {
+		if id == s.root.ID {
+			return s.root, "/", nil
+		}
+		if e, hit := s.findCachedEntryByID(id); hit {
+			return e, "id:" + id, nil
+		}
+		e, err := s.driver.Stat(ctx, id)
+		if err != nil {
+			return Entry{}, "", err
+		}
+		return e, "id:" + id, nil
+	}
+
+	entry, absPath, _, err := s.resolvePathWithChain(ctx, target)
+	return entry, absPath, err
 }
 
 func (s *Session) Cd(ctx context.Context, target string) (Entry, error) {
-	entry, absPath, err := s.Resolve(ctx, target)
+	if _, ok := ParseEntryIDRef(target); ok {
+		return Entry{}, fmt.Errorf("%w: cd requires a directory path, not an id reference", ErrInvalidPath)
+	}
+	entry, absPath, chain, err := s.resolvePathWithChain(ctx, target)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -105,6 +179,7 @@ func (s *Session) Cd(ctx context.Context, target string) (Entry, error) {
 	}
 	s.cwd = entry
 	s.cwdPath = absPath
+	s.cwdChain = chain
 	return entry, nil
 }
 
@@ -216,7 +291,7 @@ func (s *Session) Rename(ctx context.Context, target, newName string) (Entry, er
 	}
 	s.invalidateCachedDirs(entry.ParentID)
 	// If cwd or any ancestor was renamed, refresh the session path.
-	s.refreshCwdAfterRename(entryPath, newName)
+	s.refreshCwdAfterRename(entry.ID, entryPath, newName)
 	return result, nil
 }
 
@@ -358,6 +433,36 @@ func (s *Session) Mv(ctx context.Context, targetDir string, sources ...string) (
 			s.invalidateCachedDirSet(affectedDirIDs)
 		}
 	}()
+
+	if bm, ok := s.driver.(BatchMover); ok {
+		for start := 0; start < len(resolved); start += DefaultBatchChunkSize {
+			end := start + DefaultBatchChunkSize
+			if end > len(resolved) {
+				end = len(resolved)
+			}
+			chunk := resolved[start:end]
+			ids := make([]string, len(chunk))
+			for i, r := range chunk {
+				ids[i] = r.entry.ID
+			}
+			if err := bm.MoveBatch(ctx, plan.Target.ID, ids); err != nil {
+				if len(results) > 0 {
+					return results, &PartialError{Err: err, FailedAt: chunk[0].path, Applied: results}
+				}
+				return results, err
+			}
+			for _, r := range chunk {
+				moved := r.entry
+				moved.ParentID = plan.Target.ID
+				affectedDirIDs[r.entry.ParentID] = struct{}{}
+				affectedDirIDs[plan.Target.ID] = struct{}{}
+				results = append(results, moved)
+				s.invalidateCwdIfAffected(r.entry.ID, r.path)
+			}
+		}
+		return results, nil
+	}
+
 	for _, r := range resolved {
 		moved, err := s.driver.Move(ctx, plan.Target.ID, r.entry.ID)
 		if err != nil {
@@ -370,7 +475,7 @@ func (s *Session) Mv(ctx context.Context, targetDir string, sources ...string) (
 		affectedDirIDs[plan.Target.ID] = struct{}{}
 		results = append(results, moved)
 		// If cwd or an ancestor was moved, invalidate to root.
-		s.invalidateCwdIfAffected(r.path)
+		s.invalidateCwdIfAffected(r.entry.ID, r.path)
 	}
 	return results, nil
 }
@@ -381,60 +486,167 @@ func (s *Session) Cp(ctx context.Context, targetDir string, sources ...string) e
 		return err
 	}
 
-	copied := make([]Entry, 0, len(sources))
+	type resolvedCopyTarget struct {
+		raw   string
+		entry Entry
+	}
+	resolved := make([]resolvedCopyTarget, 0, len(sources))
+	for _, src := range sources {
+		if id, ok := ParseEntryIDRef(src); ok {
+			if e, hit := s.findCachedEntryByID(id); hit {
+				resolved = append(resolved, resolvedCopyTarget{raw: src, entry: e})
+			} else {
+				resolved = append(resolved, resolvedCopyTarget{raw: src, entry: Entry{ID: id}})
+			}
+			continue
+		}
+		srcEntry, _, err := s.Resolve(ctx, src)
+		if err != nil {
+			return err
+		}
+		resolved = append(resolved, resolvedCopyTarget{raw: src, entry: srcEntry})
+	}
+
+	copied := make([]Entry, 0, len(resolved))
 	affectedDirIDs := make(map[string]struct{})
 	defer func() {
 		if len(affectedDirIDs) > 0 {
 			s.invalidateCachedDirSet(affectedDirIDs)
 		}
 	}()
-	for _, src := range sources {
-		srcEntry, _, err := s.Resolve(ctx, src)
-		if err != nil {
+
+	if bc, ok := s.driver.(BatchCopier); ok {
+		for start := 0; start < len(resolved); start += DefaultBatchChunkSize {
+			end := start + DefaultBatchChunkSize
+			if end > len(resolved) {
+				end = len(resolved)
+			}
+			chunk := resolved[start:end]
+			ids := make([]string, len(chunk))
+			for i, item := range chunk {
+				ids[i] = item.entry.ID
+			}
+			if err := bc.CopyBatch(ctx, target.ID, ids); err != nil {
+				if len(copied) > 0 {
+					return &PartialError{Err: err, FailedAt: chunk[0].raw, Applied: copied}
+				}
+				return err
+			}
+			for _, item := range chunk {
+				copied = append(copied, item.entry)
+			}
+			affectedDirIDs[target.ID] = struct{}{}
+		}
+		return nil
+	}
+
+	for _, item := range resolved {
+		if err := s.driver.Copy(ctx, target.ID, item.entry.ID); err != nil {
 			if len(copied) > 0 {
-				return &PartialError{Err: err, FailedAt: src, Applied: copied}
+				return &PartialError{Err: err, FailedAt: item.raw, Applied: copied}
 			}
 			return err
 		}
-		if err := s.driver.Copy(ctx, target.ID, srcEntry.ID); err != nil {
-			if len(copied) > 0 {
-				return &PartialError{Err: err, FailedAt: src, Applied: copied}
-			}
-			return err
-		}
-		copied = append(copied, srcEntry)
+		copied = append(copied, item.entry)
 		affectedDirIDs[target.ID] = struct{}{}
 	}
 	return nil
 }
 
 func (s *Session) RmEntries(ctx context.Context, targets ...string) ([]Entry, error) {
-	deleted := make([]Entry, 0, len(targets))
+	type resolvedRmTarget struct {
+		raw   string
+		path  string
+		entry Entry
+	}
+	seen := make(map[string]struct{}, len(targets))
+	resolved := make([]resolvedRmTarget, 0, len(targets))
+	needClearScope := false
+
+	// Phase 1: resolve all targets before mutating so a late invalid path
+	// aborts with zero side effects and cached listings do not expire mid-delete.
+	for _, target := range targets {
+		if id, ok := ParseEntryIDRef(target); ok {
+			if id == s.root.ID {
+				return nil, ErrInvalidPath
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			if e, hit := s.findCachedEntryByID(id); hit {
+				resolved = append(resolved, resolvedRmTarget{raw: target, path: "id:" + id, entry: e})
+			} else {
+				resolved = append(resolved, resolvedRmTarget{raw: target, path: "id:" + id, entry: Entry{ID: id}})
+				needClearScope = true
+			}
+			continue
+		}
+		entry, entryPath, err := s.Resolve(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[entry.ID]; dup {
+			continue
+		}
+		seen[entry.ID] = struct{}{}
+		resolved = append(resolved, resolvedRmTarget{raw: target, path: entryPath, entry: entry})
+	}
+
+	deleted := make([]Entry, 0, len(resolved))
 	affectedDirIDs := make(map[string]struct{})
 	defer func() {
+		if len(deleted) == 0 {
+			return
+		}
+		if needClearScope {
+			s.Refresh()
+			return
+		}
 		if len(affectedDirIDs) > 0 {
 			s.invalidateCachedDirSet(affectedDirIDs)
 		}
 	}()
-	for _, target := range targets {
-		entry, entryPath, err := s.Resolve(ctx, target)
-		if err != nil {
+
+	if bd, ok := s.driver.(BatchDeleter); ok {
+		for start := 0; start < len(resolved); start += DefaultBatchChunkSize {
+			end := start + DefaultBatchChunkSize
+			if end > len(resolved) {
+				end = len(resolved)
+			}
+			chunk := resolved[start:end]
+			ids := make([]string, len(chunk))
+			for i, item := range chunk {
+				ids[i] = item.entry.ID
+			}
+			if err := bd.DeleteBatch(ctx, ids); err != nil {
+				if len(deleted) > 0 {
+					return deleted, &PartialError{Err: err, FailedAt: chunk[0].raw, Applied: deleted}
+				}
+				return deleted, err
+			}
+			for _, item := range chunk {
+				affectedDirIDs[item.entry.ParentID] = struct{}{}
+				affectedDirIDs[item.entry.ID] = struct{}{}
+				deleted = append(deleted, item.entry)
+				s.invalidateCwdIfAffected(item.entry.ID, item.path)
+			}
+		}
+		return deleted, nil
+	}
+
+	for _, item := range resolved {
+		if err := s.driver.Delete(ctx, item.entry.ID); err != nil {
 			if len(deleted) > 0 {
-				return deleted, &PartialError{Err: err, FailedAt: target, Applied: deleted}
+				return deleted, &PartialError{Err: err, FailedAt: item.raw, Applied: deleted}
 			}
 			return deleted, err
 		}
-		if err := s.driver.Delete(ctx, entry.ID); err != nil {
-			if len(deleted) > 0 {
-				return deleted, &PartialError{Err: err, FailedAt: target, Applied: deleted}
-			}
-			return deleted, err
-		}
-		affectedDirIDs[entry.ParentID] = struct{}{}
-		affectedDirIDs[entry.ID] = struct{}{}
-		deleted = append(deleted, entry)
+		affectedDirIDs[item.entry.ParentID] = struct{}{}
+		affectedDirIDs[item.entry.ID] = struct{}{}
+		deleted = append(deleted, item.entry)
 		// If cwd or an ancestor was deleted, fall back to root.
-		s.invalidateCwdIfAffected(entryPath)
+		s.invalidateCwdIfAffected(item.entry.ID, item.path)
 	}
 	return deleted, nil
 }
@@ -458,8 +670,24 @@ func (s *Session) resolveTargetDir(ctx context.Context, target string) (Entry, e
 
 // refreshCwdAfterRename updates cwdPath (and cwd.Name if needed) when the
 // renamed entry is cwd itself or an ancestor of cwd.
-func (s *Session) refreshCwdAfterRename(renamedPath, newName string) {
-	if renamedPath == "/" {
+func (s *Session) refreshCwdAfterRename(renamedID, renamedPath, newName string) {
+	if renamedID != "" && len(s.cwdChain) > 0 {
+		for idx, id := range s.cwdChain {
+			if id != renamedID {
+				continue
+			}
+			segments := splitAbsPath(s.cwdPath)
+			if idx < len(segments) {
+				segments[idx] = newName
+				s.cwdPath = "/" + strings.Join(segments, "/")
+				if idx == len(segments)-1 {
+					s.cwd.Name = newName
+				}
+			}
+			return
+		}
+	}
+	if renamedPath == "/" || strings.HasPrefix(renamedPath, "id:") {
 		return
 	}
 	isCwdItself := s.cwdPath == renamedPath
@@ -483,14 +711,34 @@ func (s *Session) refreshCwdAfterRename(renamedPath, newName string) {
 	}
 }
 
-// invalidateCwdIfAffected resets cwd to root when the affected path is cwd or an ancestor.
-func (s *Session) invalidateCwdIfAffected(affectedPath string) {
-	if affectedPath == "/" {
+// invalidateCwdIfAffected resets cwd to root when the affected entry is cwd or an ancestor.
+func (s *Session) invalidateCwdIfAffected(affectedID, affectedPath string) {
+	if affectedID != "" {
+		if affectedID == s.root.ID {
+			return
+		}
+		if s.cwd.ID == affectedID {
+			s.cwd = s.root
+			s.cwdPath = "/"
+			s.cwdChain = nil
+			return
+		}
+		for _, id := range s.cwdChain {
+			if id == affectedID {
+				s.cwd = s.root
+				s.cwdPath = "/"
+				s.cwdChain = nil
+				return
+			}
+		}
+	}
+	if affectedPath == "/" || strings.HasPrefix(affectedPath, "id:") {
 		return
 	}
 	if s.cwdPath == affectedPath || strings.HasPrefix(s.cwdPath, affectedPath+"/") {
 		s.cwd = s.root
 		s.cwdPath = "/"
+		s.cwdChain = nil
 	}
 }
 
@@ -531,6 +779,15 @@ func (s *Session) listDirCached(ctx context.Context, dir Entry) ([]Entry, error)
 	if cached, ok := s.listCache[dir.ID]; ok && s.cacheEntryValid(cached) {
 		return cloneEntries(cached.entries), nil
 	}
+	if s.listCacheTTL > 0 && s.cacheStore != nil && s.cacheScope != "" {
+		if persisted, ok := s.cacheStore.GetDir(s.cacheScope, dir.ID); ok {
+			s.listCache[dir.ID] = listCacheEntry{
+				entries:   cloneEntries(persisted),
+				expiresAt: s.now().Add(s.listCacheTTL),
+			}
+			return cloneEntries(persisted), nil
+		}
+	}
 	entries, err := s.driver.List(ctx, dir.ID)
 	if err != nil {
 		return nil, err
@@ -540,6 +797,9 @@ func (s *Session) listDirCached(ctx context.Context, dir Entry) ([]Entry, error)
 		s.listCache[dir.ID] = listCacheEntry{
 			entries:   cloneEntries(entries),
 			expiresAt: now.Add(s.listCacheTTL),
+		}
+		if s.cacheStore != nil && s.cacheScope != "" {
+			s.cacheStore.SetDir(s.cacheScope, dir.ID, cloneEntries(entries), s.listCacheTTL)
 		}
 	}
 	return cloneEntries(entries), nil
@@ -553,20 +813,30 @@ func (s *Session) cacheEntryValid(entry listCacheEntry) bool {
 }
 
 func (s *Session) invalidateCachedDirs(dirIDs ...string) {
+	var valid []string
 	for _, dirID := range dirIDs {
 		if dirID == "" {
 			continue
 		}
 		delete(s.listCache, dirID)
+		valid = append(valid, dirID)
+	}
+	if len(valid) > 0 && s.cacheStore != nil && s.cacheScope != "" {
+		s.cacheStore.InvalidateDirs(s.cacheScope, valid...)
 	}
 }
 
 func (s *Session) invalidateCachedDirSet(dirIDs map[string]struct{}) {
+	var valid []string
 	for dirID := range dirIDs {
 		if dirID == "" {
 			continue
 		}
 		delete(s.listCache, dirID)
+		valid = append(valid, dirID)
+	}
+	if len(valid) > 0 && s.cacheStore != nil && s.cacheScope != "" {
+		s.cacheStore.InvalidateDirs(s.cacheScope, valid...)
 	}
 }
 

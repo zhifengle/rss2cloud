@@ -147,20 +147,6 @@ func TestShellCpOutput(t *testing.T) {
 	}
 }
 
-func TestShellSearchMvOutput(t *testing.T) {
-	out := runShellCmd(t, "search-mv /anime episode /")
-	if !strings.Contains(out, "moved") {
-		t.Fatalf("expected 'moved' in search-mv output, got %q", out)
-	}
-}
-
-func TestShellSearchMvUnderscoreAliasOutput(t *testing.T) {
-	out := runShellCmd(t, "search_mv /anime episode /")
-	if !strings.Contains(out, "moved") {
-		t.Fatalf("expected 'moved' in search_mv output, got %q", out)
-	}
-}
-
 func TestShellFlattenOutput(t *testing.T) {
 	out := runShellCmd(t, "flatten /anime")
 	if !strings.Contains(out, "flattened") {

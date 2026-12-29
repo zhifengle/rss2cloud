@@ -3,6 +3,7 @@ package cloudfs
 import (
 	"context"
 	"io"
+	"time"
 )
 
 type EntryType string
@@ -67,11 +68,25 @@ type BatchRenamer interface {
 	BatchRename(ctx context.Context, nameMap map[string]string) error
 }
 
-// Label describes a cloud file label/tag.
-type Label struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Color string `json:"color,omitempty"`
+type BatchDeleter interface {
+	DeleteBatch(ctx context.Context, entryIDs []string) error
+}
+
+type BatchMover interface {
+	MoveBatch(ctx context.Context, targetDirID string, entryIDs []string) error
+}
+
+type BatchCopier interface {
+	CopyBatch(ctx context.Context, targetDirID string, entryIDs []string) error
+}
+
+// DirCacheStore persists directory listings across CLI invocations.
+type DirCacheStore interface {
+	GetDir(scope, dirID string) ([]Entry, bool)
+	SetDir(scope, dirID string, entries []Entry, ttl time.Duration)
+	InvalidateDirs(scope string, dirIDs ...string)
+	ClearScope(scope string)
+	FindEntryByID(scope, entryID string) (Entry, bool)
 }
 
 // LinkKind selects the ticket/URL type returned by LinkProvider.
@@ -94,19 +109,6 @@ type LinkResult struct {
 	Duration       float64           `json:"duration,omitempty"`
 	Width          int               `json:"width,omitempty"`
 	Height         int               `json:"height,omitempty"`
-}
-
-type Starrer interface {
-	SetStar(ctx context.Context, entryID string, star bool) error
-	ListStarred(ctx context.Context) ([]Entry, error)
-}
-
-type Labeler interface {
-	ListLabels(ctx context.Context) ([]Label, error)
-	CreateLabel(ctx context.Context, name, color string) (Label, error)
-	DeleteLabel(ctx context.Context, labelID string) error
-	SetLabels(ctx context.Context, entryID string, labelIDs []string) error
-	ListByLabel(ctx context.Context, labelID string) ([]Entry, error)
 }
 
 type LinkProvider interface {

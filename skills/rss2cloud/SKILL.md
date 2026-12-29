@@ -1,6 +1,6 @@
 ---
 name: rss2cloud
-description: Operate 115 cloud storage, offline downloads (magnet/RSS), batch rename, uploads, labels, stars, and download/play tickets safely through the rss2cloud CLI with unified JSON envelopes and structured exit codes.
+description: Operate 115 cloud storage, offline downloads (magnet/RSS), batch move/copy/delete/rename, uploads, and download/play tickets safely through the rss2cloud CLI with unified JSON envelopes and structured exit codes.
 ---
 
 # rss2cloud Agent Skill
@@ -17,24 +17,24 @@ Use `rss2cloud` as a stateless, machine-readable CLI for 115 cloud storage and o
    - Do not read or print `.cookies` files or `auth.cookies` values into chat context.
    - Do not pass `--include-cookie` to `fs link` unless the user explicitly asks to export plaintext `Cookie` headers for an external player/downloader.
 4. **Follow the safe workflow**: `Preflight -> Read-only inspect -> --dry-run preview -> Execute -> Verify`.
-5. **Gate irreversible deletes**: `task clear --type done-and-delete|all-and-delete` and `task delete --delete-files` always require `--yes`. Never pass `--yes` to them without explicit user confirmation.
-6. **Respect `truncated: true`**: Whenever list output (`fs.ls`, `fs.search`, `task.list`, `history`, `fs.star.list`, `fs.label.files`) reports `truncated: true`, narrow filters or raise `--limit` before claiming completeness.
+5. **Prefer `id:<fid>` for follow-up mutations**: After `fs ls --json` or `fs search --json` returns entry IDs, pass `id:<fid>` directly to `fs rm`, `fs mv`, `fs cp`, `fs rename`, `fs stat`, `fs link`, or `magnet --dir` to skip repeated directory traversals.
+6. **Gate irreversible deletes**: `task clear --type done-and-delete|all-and-delete` and `task delete --delete-files` always require `--yes`. Never pass `--yes` to them without explicit user confirmation.
+7. **Respect `truncated: true`**: Whenever list output (`fs.ls`, `fs.search`, `task.list`, `history`) reports `truncated: true`, narrow filters or raise `--limit` before claiming completeness.
 
 ## 2. Preflight (First Step)
 
 Run before any write workflow:
 
 ```bash
-rss2cloud doctor --check-auth --json
+rss2cloud status --json
 ```
 
-If using a specific config file:
+Useful variants:
+- Specific config: `rss2cloud --config <config.toml> status --json`
+- Local-only (no 115 API call): `rss2cloud status --local --json`
+- Include masked effective config: `rss2cloud status --show-config --json`
 
-```bash
-rss2cloud --config <config.toml> doctor --check-auth --json
-```
-
-`doctor --check-auth` reports config source paths, SQLite writability, proxy, masked cookie metadata, and live 115 quota without leaking secrets.
+`status` reports config source paths, SQLite writability, proxy, masked cookie metadata, live 115 auth state, and storage quota without leaking secrets.
 
 ## 3. Auth Recovery & Private Cookie-Importer Hook
 
@@ -68,80 +68,74 @@ When any command exits with code `3` (`AUTH_REQUIRED`, `AUTH_EXPIRED`, or `SESSI
 | `5` | `RATE_LIMITED`, `WAF_TIMEOUT` (`retryable: true`) | Sleep at least `error.retry_after_ms` milliseconds, then retry with bounded attempts. |
 | `6` | `SECURITY_VERIFICATION_REQUIRED` (`retryable: false`) | **Circuit break immediately.** Stop all further 115 calls. Never retry. Show `error.details.hint` (and `error.details.verify_url` if present) and ask the user to verify manually. |
 
-Whenever a batch command (`fs mv`, `fs rm`, `fs flatten`, `fs search-mv`, `rss run`, `magnet`, `fs star add/remove`) fails mid-way, read `error.details.partial` before deciding how to resume.
+Whenever a batch command (`fs mv`, `fs cp`, `fs rm`, `rss run`, `magnet`) fails mid-way, read `error.details.partial` before deciding how to resume.
 
 ## 5. Command Quick Reference
 
 All commands accept global flags: `--json`, `--config <path>`, `--non-interactive`, `--quiet`, `--no-cache`.
+`fs` also accepts `--cwd <dir>`, `--root-id <id>`, and `--cache-ttl <duration>` (default `30s` across memory and SQLite; `0` or `--no-cache` disables).
+All `fs` targets (and `magnet --dir`) accept either cloud paths or `id:<fid>` (e.g. `id:123456`).
 
-- **Health & Auth**:
-  - `doctor [--check-auth]`
-  - `quota`
-  - `auth status` | `auth login` (interactive only) | `auth import --stdin [--verify]`
-  - `config show` (masked secrets)
+- **Status & Auth**:
+  - `status [--local] [--show-config]`
+  - `auth login` (interactive only) | `auth import --stdin [--verify]`
 - **RSS**:
   - `rss list [--site <host>]`
-  - `rss preview [url | --name <name> | --all]` (read-only, no 115 auth required)
-  - `rss run [url | --name <name> | --all] [--dry-run]`
+  - `rss run [url | --name <name> | --all] [--dry-run]` (`--dry-run` is read-only and requires no 115 auth)
 - **Offline & History**:
-  - `magnet [link...] [-l <link>] [--text <file>] [--stdin] [--cid <id> | --dir <cloud-path>] [--savepath <name>] [--dry-run]`
+  - `magnet [link...] [-l <link>] [--text <file>] [--stdin] [--cid <id> | --dir <cloud-path|id:fid>] [--savepath <name>] [--dry-run]`
   - `task list [-n <N>] [-s all|done|failed|running] [--full-name]` (`rss2cloud task` is an alias)
   - `task delete <hash...> [--delete-files --yes]` (always requires `--yes` with `--delete-files`)
   - `task clear --type <done|all|failed|running|done-and-delete|all-and-delete> [--dry-run] [--yes]` (`done-and-delete` / `all-and-delete` always require `--yes`)
   - `history [--limit <N>] [--name <feed>] [--query <keyword>] [--full-name]`
 - **Cloud Filesystem (`fs`)**:
-  - `fs pwd` | `fs stat <path>` | `fs ls [path] [--dirs-only|--files-only] [--sort name|size] [--limit <N>]`
+  - `fs stat <target>` | `fs ls [target] [--dirs-only|--files-only] [--sort name|size] [--limit <N>]`
   - `fs search <root> <keyword> [--type all|doc|image|audio|video|archive|app|book|0-7] [--ext <ext>] [--include-dirs] [--limit <N>]` (`--type` and `--ext` are mutually exclusive)
   - `fs mkdir [-p|--parents] <path...>` (JSON: single path -> Entry object; multiple paths -> `{count, entries}`)
-  - `fs rename <path> <new-name>`
-  - `fs batch-rename (--map <file> | --stdin) [--dry-run] [--save-rollback <file>]`
-  - `fs mv <src...> <dst-dir> [--dry-run]`
-  - `fs cp <src...> <dst-dir>`
-  - `fs rm <path...> [--dry-run]` (moves to 115 recycle bin)
-  - `fs search-mv <root> <keyword> <dst-dir> [--type ... | --ext ...] [--dry-run]`
-  - `fs flatten <dir> [--dry-run] [--keep-empty-dirs]`
-  - `fs star <add|remove> <path...>` | `fs star list [--limit <N>]`
-  - `fs label list` | `create <name> [--color blank|red|orange|yellow|green|blue|purple|gray]` | `delete <id-or-name>` | `tag <path> [label... | --clear]` | `files <id-or-name> [--limit <N>]`
-  - `fs link <path> [--kind download|video|image] [--include-cookie]`
-  - `fs upload <local-path> --to <cloud-dir> [--name <remote-name>]` (max 5 GiB)
+  - `fs rename <target> <new-name> [--dry-run] [--save-rollback <file>]`
+  - `fs rename (--map <file> | --stdin) [--dry-run] [--save-rollback <file>]`
+  - `fs mv <src...> <dst-dir> [--dry-run]` (batched 50/call)
+  - `fs cp <src...> <dst-dir>` (batched 50/call)
+  - `fs rm <target...> [--dry-run]` (pre-resolves all targets before batched 50/call delete into 115 recycle bin)
+  - `fs flatten <dir> [--dry-run] [--keep-empty-dirs]` (batched move + bottom-up batched empty-dir removal)
+  - `fs link <target> [--kind download|video|image] [--include-cookie]`
+  - `fs upload <local-path> --to <cloud-dir|id:fid> [--name <remote-name>]` (max 5 GiB)
 
 ## 6. High-Frequency Task Recipes
 
 ### A. Tune & Run an RSS Subscription
 1. `rss2cloud rss list --json`
-2. `rss2cloud rss preview --name <feed> --json` (inspect `fetched`, `filtered`, `skipped_cached`, `items`)
-3. `rss2cloud rss run --name <feed> --dry-run --json`
-4. `rss2cloud rss run --name <feed> --json`
+2. `rss2cloud rss run --name <feed> --dry-run --json` (inspect `fetched`, `filtered`, `skipped_cached`, `items`)
+3. `rss2cloud rss run --name <feed> --json`
 
 ### B. Submit Magnet Links by Cloud Directory
 1. `rss2cloud fs ls /anime --dirs-only --json`
-2. `rss2cloud magnet --stdin --dir /anime/show --dry-run --json`
+2. `rss2cloud magnet --stdin --dir id:<dir-id> --dry-run --json`
 3. Remove `--dry-run` to submit, then verify with `rss2cloud task list -n 10 --json`.
 
-### C. Safe Batch Rename with Rollback
+### C. Search & Batch Move or Delete (Fast `id:<fid>` Workflow)
 1. `rss2cloud fs search /anime "keyword" --type video --json`
-2. Prefer passing `path` entries in the same directory so directory cache is reused and cycle/collision checks catch swaps (`a -> b, b -> a`).
+2. Collect the returned entry IDs and pass them in a **single** batched command:
+   - Move: `rss2cloud fs mv id:101 id:102 /archive --dry-run --json` then remove `--dry-run`
+   - Delete: `rss2cloud fs rm id:101 id:102 --dry-run --json` then remove `--dry-run`
+
+### D. Safe Batch Rename with Rollback
+1. `rss2cloud fs search /anime "keyword" --type video --json`
+2. Build a rename map (JSON array of `{path|id, new_name}` or `{id: new_name}` object).
 3. Dry-run first:
-   `rss2cloud fs batch-rename --map rename.json --dry-run --json`
+   `rss2cloud fs rename --map rename.json --dry-run --json`
 4. Apply with rollback map:
-   `rss2cloud fs batch-rename --map rename.json --save-rollback rollback.json --json`
+   `rss2cloud fs rename --map rename.json --save-rollback rollback.json --json`
 5. To revert, pass the saved rollback map:
-   `rss2cloud fs batch-rename --map rollback.json --json`
+   `rss2cloud fs rename --map rollback.json --json`
 
-### D. Flatten or Search-Move Organization
-1. Always preview first:
-   - `rss2cloud fs flatten /anime/pack --dry-run --json`
-   - `rss2cloud fs search-mv /inbox "Show" /anime/show --type video --dry-run --json`
-2. Inspect `planned_moves`, `planned_removals`, `skipped`, and `conflicts`.
-3. Re-run without `--dry-run` only when `conflicts` is empty.
+### E. Flatten Organization
+1. Always preview first: `rss2cloud fs flatten /anime/pack --dry-run --json`
+2. Inspect `planned_moves` and `planned_removals`.
+3. Re-run without `--dry-run`.
 
-### E. Star, Label, and Upload (<=5 GiB)
+### F. Upload (<=5 GiB) and Get Ticket Safely
 - `rss2cloud fs mkdir -p /anime/2026/show --json`
 - `rss2cloud fs upload ./episode01.mkv --to /anime/2026/show --json`
-- `rss2cloud fs label create watching --color blue --json`
-- `rss2cloud fs label tag /anime/2026/show/episode01.mkv watching --json`
-- `rss2cloud fs star add /anime/2026/show/episode01.mkv --json`
-
-### F. Get Download / Play Ticket Safely
-- `rss2cloud fs link /anime/show/ep01.mkv --kind download --json`
-- Defaults mask the `Cookie` header and return `requires_cookie: true, cookie_included: false`. Only pass `--include-cookie` after explicit user consent.
+- `rss2cloud fs link id:<file-id> --kind download --json`
+  (Defaults mask `Cookie` header and return `requires_cookie: true, cookie_included: false`. Only pass `--include-cookie` after explicit user consent.)

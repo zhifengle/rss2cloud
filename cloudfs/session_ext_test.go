@@ -4,29 +4,21 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
+	"time"
 )
 
 type extFakeDriver struct {
 	*fakeDriver
-	stars      map[string]bool
-	labels     []Label
-	nextLblID  int
-	entryLbls  map[string][]string
 	uploaded   []Entry
 	linkResult LinkResult
-
-	listLabelsCalls int
 }
 
 func newExtFakeDriver() *extFakeDriver {
 	return &extFakeDriver{
 		fakeDriver: newFakeDriver(),
-		stars:      make(map[string]bool),
-		labels:     []Label{{ID: "l1", Name: "keep", Color: "red"}},
-		nextLblID:  2,
-		entryLbls:  make(map[string][]string),
 		linkResult: LinkResult{
 			Kind:           LinkKindDownload,
 			URL:            "https://cdn.example.com/file",
@@ -34,61 +26,6 @@ func newExtFakeDriver() *extFakeDriver {
 			RequiresCookie: true,
 		},
 	}
-}
-
-func (d *extFakeDriver) SetStar(_ context.Context, id string, star bool) error {
-	d.stars[id] = star
-	return nil
-}
-
-func (d *extFakeDriver) ListStarred(_ context.Context) ([]Entry, error) {
-	var out []Entry
-	for id, ok := range d.stars {
-		if ok {
-			out = append(out, d.entries[id])
-		}
-	}
-	return out, nil
-}
-
-func (d *extFakeDriver) ListLabels(_ context.Context) ([]Label, error) {
-	d.listLabelsCalls++
-	return append([]Label(nil), d.labels...), nil
-}
-
-func (d *extFakeDriver) CreateLabel(_ context.Context, name, color string) (Label, error) {
-	lbl := Label{ID: "l2", Name: name, Color: color}
-	d.nextLblID++
-	d.labels = append(d.labels, lbl)
-	return lbl, nil
-}
-
-func (d *extFakeDriver) DeleteLabel(_ context.Context, id string) error {
-	out := d.labels[:0]
-	for _, l := range d.labels {
-		if l.ID != id {
-			out = append(out, l)
-		}
-	}
-	d.labels = out
-	return nil
-}
-
-func (d *extFakeDriver) SetLabels(_ context.Context, entryID string, labelIDs []string) error {
-	d.entryLbls[entryID] = append([]string(nil), labelIDs...)
-	return nil
-}
-
-func (d *extFakeDriver) ListByLabel(_ context.Context, labelID string) ([]Entry, error) {
-	var out []Entry
-	for eid, ids := range d.entryLbls {
-		for _, id := range ids {
-			if id == labelID {
-				out = append(out, d.entries[eid])
-			}
-		}
-	}
-	return out, nil
 }
 
 func (d *extFakeDriver) GetLink(_ context.Context, entry Entry, kind LinkKind) (LinkResult, error) {
@@ -115,30 +52,6 @@ func TestSessionExtCapabilities(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	// Star add / list
-	if _, err := s.SetStar(ctx, true, "/notes.txt"); err != nil {
-		t.Fatalf("SetStar: %v", err)
-	}
-	starred, err := s.ListStarred(ctx)
-	if err != nil || len(starred) != 1 || starred[0].Name != "notes.txt" {
-		t.Fatalf("ListStarred: %+v err=%v", starred, err)
-	}
-
-	// Label create / tag / list files / delete by name
-	created, err := s.CreateLabel(ctx, "watch", "blue")
-	if err != nil || created.ID != "l2" {
-		t.Fatalf("CreateLabel: %+v err=%v", created, err)
-	}
-	if _, lbls, err := s.SetLabels(ctx, "/notes.txt", []string{"watch"}); err != nil || len(lbls) != 1 {
-		t.Fatalf("SetLabels: %+v err=%v", lbls, err)
-	}
-	if _, files, err := s.ListByLabel(ctx, "watch"); err != nil || len(files) != 1 {
-		t.Fatalf("ListByLabel: %+v err=%v", files, err)
-	}
-	if _, err := s.DeleteLabel(ctx, "watch"); err != nil {
-		t.Fatalf("DeleteLabel: %v", err)
-	}
-
 	// Link rejects directory
 	if _, _, err := s.GetLink(ctx, "/anime", LinkKindDownload); !errors.Is(err, ErrInvalidPath) {
 		t.Fatalf("expected ErrInvalidPath for dir link, got %v", err)
@@ -158,29 +71,316 @@ func TestSessionExtCapabilities(t *testing.T) {
 	}
 }
 
-func TestSetLabelsListsLabelsOnce(t *testing.T) {
+type batchFakeDriver struct {
+	*fakeDriver
+	deleteBatches [][]string
+	moveBatches   [][]string
+	copyBatches   [][]string
+	statCalls     int
+	listCalls     map[string]int
+	failBatchAt   int
+}
+
+func newBatchFakeDriver() *batchFakeDriver {
+	return &batchFakeDriver{
+		fakeDriver: newFakeDriver(),
+		listCalls:  make(map[string]int),
+	}
+}
+
+func (d *batchFakeDriver) Stat(ctx context.Context, id string) (Entry, error) {
+	d.statCalls++
+	return d.fakeDriver.Stat(ctx, id)
+}
+
+func (d *batchFakeDriver) List(ctx context.Context, dirID string) ([]Entry, error) {
+	d.listCalls[dirID]++
+	return d.fakeDriver.List(ctx, dirID)
+}
+
+func (d *batchFakeDriver) DeleteBatch(_ context.Context, ids []string) error {
+	cp := append([]string(nil), ids...)
+	d.deleteBatches = append(d.deleteBatches, cp)
+	if d.failBatchAt > 0 && len(d.deleteBatches) == d.failBatchAt {
+		return ErrProviderFailure
+	}
+	for _, id := range ids {
+		e, ok := d.entries[id]
+		if !ok {
+			continue
+		}
+		delete(d.entries, id)
+		d.children[e.ParentID] = removeID(d.children[e.ParentID], id)
+	}
+	return nil
+}
+
+func (d *batchFakeDriver) MoveBatch(_ context.Context, targetDirID string, ids []string) error {
+	cp := append([]string(nil), ids...)
+	d.moveBatches = append(d.moveBatches, cp)
+	for _, id := range ids {
+		e, ok := d.entries[id]
+		if !ok {
+			return ErrNotFound
+		}
+		d.children[e.ParentID] = removeID(d.children[e.ParentID], id)
+		d.children[targetDirID] = append(d.children[targetDirID], id)
+		e.ParentID = targetDirID
+		d.entries[id] = e
+	}
+	return nil
+}
+
+func (d *batchFakeDriver) CopyBatch(_ context.Context, _ string, ids []string) error {
+	cp := append([]string(nil), ids...)
+	d.copyBatches = append(d.copyBatches, cp)
+	for _, id := range ids {
+		if _, ok := d.entries[id]; !ok {
+			return ErrNotFound
+		}
+	}
+	return nil
+}
+
+func TestParseEntryIDRef(t *testing.T) {
+	if id, ok := ParseEntryIDRef("id:12345"); !ok || id != "12345" {
+		t.Fatalf("expected (12345, true), got (%q, %v)", id, ok)
+	}
+	for _, bad := range []string{"id:", "id:abc", "/id:123", "./id:123", "123"} {
+		if _, ok := ParseEntryIDRef(bad); ok {
+			t.Fatalf("expected false for %q", bad)
+		}
+	}
+}
+
+func TestRmBatchResolvesFirstChunkingAndPartialError(t *testing.T) {
 	ctx := context.Background()
-	d := newExtFakeDriver()
+	d := newBatchFakeDriver()
 	s, err := NewSession(ctx, d)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	if _, err := s.CreateLabel(ctx, "watch", "blue"); err != nil {
-		t.Fatalf("CreateLabel: %v", err)
+
+	// Missing last path must abort BEFORE deleting anything.
+	if _, err := s.RmEntries(ctx, "/notes.txt", "/missing.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	if len(d.deleteBatches) != 0 {
+		t.Fatalf("expected zero delete batches on pre-resolve failure, got %v", d.deleteBatches)
 	}
 
-	entry, lbls, err := s.SetLabels(ctx, "/notes.txt", []string{"keep", "watch"})
+	// Direct id:<fid> delete skips both List and Stat.
+	d.statCalls = 0
+	if _, err := s.RmEntries(ctx, "id:2", "id:4"); err != nil {
+		t.Fatalf("RmEntries id refs: %v", err)
+	}
+	if d.statCalls != 0 || len(d.deleteBatches) != 1 || len(d.deleteBatches[0]) != 2 {
+		t.Fatalf("unexpected direct id delete: statCalls=%d batches=%v", d.statCalls, d.deleteBatches)
+	}
+
+	// Chunking >50 items and PartialError on batch 2.
+	d2 := newBatchFakeDriver()
+	d2.failBatchAt = 2
+	targets := make([]string, 0, 55)
+	for i := 0; i < 55; i++ {
+		id := fmt.Sprintf("%d", 1000+i)
+		d2.entries[id] = Entry{ID: id, ParentID: "1", Name: fmt.Sprintf("f%d.mkv", i), Type: EntryTypeFile}
+		d2.children["1"] = append(d2.children["1"], id)
+		targets = append(targets, "id:"+id)
+	}
+	s2, _ := NewSession(ctx, d2)
+	deleted, err := s2.RmEntries(ctx, targets...)
+	var pe *PartialError
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected PartialError, got %v", err)
+	}
+	if len(deleted) != 50 || len(d2.deleteBatches) != 2 || len(d2.deleteBatches[0]) != 50 || len(d2.deleteBatches[1]) != 5 {
+		t.Fatalf("unexpected chunked partial delete: deleted=%d batches=%d", len(deleted), len(d2.deleteBatches))
+	}
+}
+
+func TestMvCpAndFlattenUseBatchWithoutExtraStats(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	d.entries["10"] = Entry{ID: "10", ParentID: "1", Name: "ep1.mkv", Type: EntryTypeFile}
+	d.entries["11"] = Entry{ID: "11", ParentID: "1", Name: "ep2.mkv", Type: EntryTypeFile}
+	d.entries["12"] = Entry{ID: "12", ParentID: "3", Name: "ep3.mkv", Type: EntryTypeFile}
+	d.children["1"] = append(d.children["1"], "10", "11")
+	d.children["3"] = append(d.children["3"], "12")
+	s, _ := NewSession(ctx, d)
+
+	// Batch Cp with id:<fid> avoids Stat.
+	if err := s.Cp(ctx, "id:0", "id:10", "id:11"); err != nil {
+		t.Fatalf("Cp batch: %v", err)
+	}
+	if d.statCalls != 0 || len(d.copyBatches) != 1 || len(d.copyBatches[0]) != 2 {
+		t.Fatalf("unexpected Cp batch: stat=%d batches=%v", d.statCalls, d.copyBatches)
+	}
+
+	// Batch Mv avoids extra Stat calls.
+	moved, err := s.Mv(ctx, "/", "/anime/ep1.mkv", "/anime/ep2.mkv")
+	if err != nil || len(moved) != 2 {
+		t.Fatalf("Mv batch: moved=%+v err=%v", moved, err)
+	}
+	if d.statCalls != 0 || len(d.moveBatches) != 1 || len(d.moveBatches[0]) != 2 {
+		t.Fatalf("unexpected Mv batch: stat=%d batches=%v", d.statCalls, d.moveBatches)
+	}
+
+	// Flatten moves files in batch and deletes emptied dirs in batch.
+	d.moveBatches = nil
+	d.deleteBatches = nil
+	res, err := s.Flatten(ctx, "/anime", FlattenOptions{})
 	if err != nil {
-		t.Fatalf("SetLabels: %v", err)
+		t.Fatalf("Flatten batch: %v", err)
 	}
-	if entry.ID != "2" || len(lbls) != 2 {
-		t.Fatalf("unexpected SetLabels result: entry=%+v labels=%+v", entry, lbls)
+	if len(res.Moved) != 2 || len(d.moveBatches) != 1 || len(d.moveBatches[0]) != 2 {
+		t.Fatalf("unexpected Flatten move batches: moved=%d batches=%v", len(res.Moved), d.moveBatches)
 	}
-	if d.listLabelsCalls != 1 {
-		t.Fatalf("expected ListLabels to be called once, got %d", d.listLabelsCalls)
+	if len(res.RemovedDirs) != 1 || len(d.deleteBatches) != 1 {
+		t.Fatalf("unexpected Flatten delete batches: removed=%d batches=%v", len(res.RemovedDirs), d.deleteBatches)
 	}
-	got := d.entryLbls["2"]
-	if len(got) != 2 || got[0] != "l1" || got[1] != "l2" {
-		t.Fatalf("unexpected entry labels: %+v", got)
+}
+
+type memDirCacheStore struct {
+	data map[string]map[string][]Entry
+}
+
+func newMemDirCacheStore() *memDirCacheStore {
+	return &memDirCacheStore{data: make(map[string]map[string][]Entry)}
+}
+
+func (m *memDirCacheStore) GetDir(scope, dirID string) ([]Entry, bool) {
+	sc, ok := m.data[scope]
+	if !ok {
+		return nil, false
+	}
+	entries, ok := sc[dirID]
+	return cloneEntries(entries), ok
+}
+
+func (m *memDirCacheStore) SetDir(scope, dirID string, entries []Entry, ttl time.Duration) {
+	if ttl <= 0 {
+		m.InvalidateDirs(scope, dirID)
+		return
+	}
+	if _, ok := m.data[scope]; !ok {
+		m.data[scope] = make(map[string][]Entry)
+	}
+	m.data[scope][dirID] = cloneEntries(entries)
+}
+
+func (m *memDirCacheStore) InvalidateDirs(scope string, dirIDs ...string) {
+	sc := m.data[scope]
+	for _, id := range dirIDs {
+		delete(sc, id)
+	}
+}
+
+func (m *memDirCacheStore) ClearScope(scope string) {
+	delete(m.data, scope)
+}
+
+func (m *memDirCacheStore) FindEntryByID(scope, entryID string) (Entry, bool) {
+	for _, entries := range m.data[scope] {
+		for _, e := range entries {
+			if e.ID == entryID {
+				return e, true
+			}
+		}
+	}
+	return Entry{}, false
+}
+
+func TestSessionDirCacheStoreCrossSessionHitAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	store := newMemDirCacheStore()
+
+	s1, _ := NewSession(ctx, d)
+	s1.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s1.Ls(ctx, "/anime"); err != nil {
+		t.Fatalf("s1.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 || d.listCalls["1"] != 1 {
+		t.Fatalf("unexpected initial list calls: %v", d.listCalls)
+	}
+
+	// Second fresh session reuses persisted cache with 0 API calls.
+	s2, _ := NewSession(ctx, d)
+	s2.SetDirCacheStore(store, "115:u1:0")
+	if _, err := s2.Ls(ctx, "/anime"); err != nil {
+		t.Fatalf("s2.Ls: %v", err)
+	}
+	if d.listCalls["0"] != 1 || d.listCalls["1"] != 1 {
+		t.Fatalf("expected cross-session cache hit, got %v", d.listCalls)
+	}
+
+	// id:<fid> resolves from persisted cache with 0 Stat calls.
+	e, _, err := s2.Resolve(ctx, "id:2")
+	if err != nil || e.Name != "notes.txt" || d.statCalls != 0 {
+		t.Fatalf("expected cached id resolve, entry=%+v err=%v statCalls=%d", e, err, d.statCalls)
+	}
+
+	// Refresh clears persisted cache scope.
+	s2.Refresh()
+	if _, err := s2.Ls(ctx, "/"); err != nil {
+		t.Fatalf("s2.Ls after refresh: %v", err)
+	}
+	if d.listCalls["0"] != 2 {
+		t.Fatalf("expected root reload after Refresh, got %v", d.listCalls)
+	}
+}
+
+func TestCdRejectsIDRefAndTracksCwdChainOnMutations(t *testing.T) {
+	ctx := context.Background()
+	d := newBatchFakeDriver()
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	if _, err := s.Cd(ctx, "/anime/sub"); err != nil {
+		t.Fatalf("Cd(/anime/sub): %v", err)
+	}
+	if _, err := s.Cd(ctx, "id:1"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for Cd(id:1), got %v", err)
+	}
+	if s.Pwd() != "/anime/sub" {
+		t.Fatalf("Pwd changed after rejected Cd(id:1): %q", s.Pwd())
+	}
+
+	// Rename ancestor and cwd by id:<fid>.
+	if _, err := s.Rename(ctx, "id:1", "shows"); err != nil {
+		t.Fatalf("Rename(id:1): %v", err)
+	}
+	if s.Pwd() != "/shows/sub" {
+		t.Fatalf("expected /shows/sub after renaming ancestor by id, got %q", s.Pwd())
+	}
+	if _, err := s.Rename(ctx, "id:3", "s2"); err != nil {
+		t.Fatalf("Rename(id:3): %v", err)
+	}
+	if s.Pwd() != "/shows/s2" || s.Cwd().Name != "s2" {
+		t.Fatalf("expected /shows/s2 (name s2), got pwd=%q cwd=%+v", s.Pwd(), s.Cwd())
+	}
+
+	// Move cwd itself by id:<fid> resets cwd to root.
+	if _, err := s.Mv(ctx, "/", "id:3"); err != nil {
+		t.Fatalf("Mv(/, id:3): %v", err)
+	}
+	if s.Pwd() != "/" || s.Cwd().ID != "0" {
+		t.Fatalf("expected reset to / after moving cwd by id, got pwd=%q cwd=%+v", s.Pwd(), s.Cwd())
+	}
+
+	// Delete ancestor by id:<fid> resets cwd to root.
+	d2 := newBatchFakeDriver()
+	s2, _ := NewSession(ctx, d2)
+	if _, err := s2.Cd(ctx, "/anime/sub"); err != nil {
+		t.Fatalf("s2.Cd(/anime/sub): %v", err)
+	}
+	if _, err := s2.RmEntries(ctx, "id:1"); err != nil {
+		t.Fatalf("s2.RmEntries(id:1): %v", err)
+	}
+	if s2.Pwd() != "/" || s2.Cwd().ID != "0" {
+		t.Fatalf("expected reset to / after deleting ancestor by id, got pwd=%q cwd=%+v", s2.Pwd(), s2.Cwd())
 	}
 }

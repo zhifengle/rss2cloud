@@ -14,19 +14,11 @@ import (
 func resetB2Flags(t *testing.T) {
 	t.Helper()
 	resetB1Flags(t)
-	fsStarListLimit = 0
-	fsLabelColor = "blank"
-	fsLabelTagClear = false
-	fsLabelFilesLimit = 0
 	fsLinkKind = "download"
 	fsLinkIncludeCookie = false
 	fsUploadTo = ""
 	fsUploadName = ""
 	t.Cleanup(func() {
-		fsStarListLimit = 0
-		fsLabelColor = "blank"
-		fsLabelTagClear = false
-		fsLabelFilesLimit = 0
 		fsLinkKind = "download"
 		fsLinkIncludeCookie = false
 		fsUploadTo = ""
@@ -77,36 +69,12 @@ func TestSanitizeLinkResultMasksCookieByDefault(t *testing.T) {
 	}
 }
 
-func TestFsLinkAndLabelValidationErrors(t *testing.T) {
+func TestFsLinkValidationError(t *testing.T) {
 	resetB2Flags(t)
 	var stdout, stderr bytes.Buffer
 	code := executeWith([]string{"fs", "link", "/a.mkv", "--kind", "bad", "--json"}, &stdout, &stderr)
 	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
 		t.Fatalf("fs link bad kind exit=%d stdout=%s", code, stdout.String())
-	}
-
-	resetB2Flags(t)
-	stdout.Reset()
-	stderr.Reset()
-	code = executeWith([]string{"fs", "label", "create", "test", "--color", "neon", "--json"}, &stdout, &stderr)
-	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
-		t.Fatalf("fs label create bad color exit=%d stdout=%s", code, stdout.String())
-	}
-
-	resetB2Flags(t)
-	stdout.Reset()
-	stderr.Reset()
-	code = executeWith([]string{"fs", "label", "tag", "/a.mkv", "--json"}, &stdout, &stderr)
-	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
-		t.Fatalf("fs label tag missing labels exit=%d stdout=%s", code, stdout.String())
-	}
-
-	resetB2Flags(t)
-	stdout.Reset()
-	stderr.Reset()
-	code = executeWith([]string{"fs", "label", "tag", "/a.mkv", "watch", "--clear", "--json"}, &stdout, &stderr)
-	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
-		t.Fatalf("fs label tag --clear with args exit=%d stdout=%s", code, stdout.String())
 	}
 }
 
@@ -153,8 +121,6 @@ func TestFsCommandsRejectNegativeLimit(t *testing.T) {
 	}{
 		{"ls", []string{"fs", "ls", "--limit=-1", "--json"}},
 		{"search", []string{"fs", "search", "/", "ep", "--limit=-1", "--json"}},
-		{"star_list", []string{"fs", "star", "list", "--limit=-1", "--json"}},
-		{"label_files", []string{"fs", "label", "files", "id1", "--limit=-1", "--json"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

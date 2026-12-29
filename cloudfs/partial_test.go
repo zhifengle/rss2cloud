@@ -6,27 +6,53 @@ import (
 	"testing"
 )
 
-func TestRmEntriesReturnsPartialError(t *testing.T) {
-	ctx := context.Background()
-	d := newFakeDriver()
+type failOnSecondDeleteDriver struct {
+	*fakeDriver
+	deletes int
+}
 
-	s, err := NewSession(ctx, d)
+func (d *failOnSecondDeleteDriver) Delete(ctx context.Context, entryID string) error {
+	d.deletes++
+	if d.deletes == 2 {
+		return ErrProviderFailure
+	}
+	return d.fakeDriver.Delete(ctx, entryID)
+}
+
+func TestRmEntriesPreResolvesAndReturnsPartialErrorOnDeleteFailure(t *testing.T) {
+	ctx := context.Background()
+	fd := newFakeDriver()
+	s0, err := NewSession(ctx, fd)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	deleted, err := s.RmEntries(ctx, "/notes.txt", "/missing.txt")
-	if err == nil {
-		t.Fatal("expected error for missing second target")
+	// Missing second target must abort during pre-resolve with zero deletions.
+	deleted, err := s0.RmEntries(ctx, "/notes.txt", "/missing.txt")
+	if !errors.Is(err, ErrNotFound) || len(deleted) != 0 {
+		t.Fatalf("expected ErrNotFound with zero deletions, got deleted=%+v err=%v", deleted, err)
 	}
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
+	if _, _, statErr := s0.Resolve(ctx, "/notes.txt"); statErr != nil {
+		t.Fatalf("expected /notes.txt untouched after pre-resolve failure, got %v", statErr)
+	}
+
+	// Delete failure on second resolved target returns PartialError.
+	d := &failOnSecondDeleteDriver{fakeDriver: newFakeDriver()}
+	d.entries["20"] = Entry{ID: "20", ParentID: "0", Name: "extra.txt", Type: EntryTypeFile}
+	d.children["0"] = append(d.children["0"], "20")
+	s, err := NewSession(ctx, d)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	deleted, err = s.RmEntries(ctx, "/notes.txt", "/extra.txt")
+	if !errors.Is(err, ErrProviderFailure) {
+		t.Fatalf("expected ErrProviderFailure, got %v", err)
 	}
 	var partial *PartialError
 	if !errors.As(err, &partial) {
 		t.Fatalf("expected PartialError, got %T: %v", err, err)
 	}
-	if partial.FailedAt != "/missing.txt" || len(partial.Applied) != 1 || len(deleted) != 1 || deleted[0].Name != "notes.txt" {
+	if partial.FailedAt != "/extra.txt" || len(partial.Applied) != 1 || len(deleted) != 1 || deleted[0].Name != "notes.txt" {
 		t.Fatalf("unexpected partial error: %+v deleted=%+v", partial, deleted)
 	}
 }

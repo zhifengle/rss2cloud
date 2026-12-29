@@ -19,12 +19,12 @@ var fsShellCmd = &cobra.Command{
 	Long: `Start an interactive filesystem shell.
 
 Directory listings and path completion reuse the shared fs session cache.
-Use --list-cache-ttl on the parent fs command to tune freshness, for example:
-  rss2cloud fs --list-cache-ttl 5s shell
-  rss2cloud fs --list-cache-ttl 0 shell`,
+Use --cache-ttl on the parent fs command to tune freshness, for example:
+  rss2cloud fs --cache-ttl 5s shell
+  rss2cloud fs --cache-ttl 0 shell`,
 	Example: "rss2cloud fs shell\n" +
-		"rss2cloud fs --list-cache-ttl 5s shell\n" +
-		"rss2cloud fs --list-cache-ttl 0 shell",
+		"rss2cloud fs --cache-ttl 5s shell\n" +
+		"rss2cloud fs --cache-ttl 0 shell",
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if globalNonInteractive {

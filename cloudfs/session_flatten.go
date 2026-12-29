@@ -6,7 +6,7 @@ import (
 	"sort"
 )
 
-// FlattenOptions controls future flatten execution behaviour.
+// FlattenOptions controls flatten execution behaviour.
 type FlattenOptions struct {
 	DryRun        bool
 	KeepEmptyDirs bool
@@ -17,7 +17,7 @@ type FlattenMove struct {
 	Source Entry
 }
 
-// FlattenResult is the long-term result model for the flatten composite command.
+// FlattenResult is the result model for the flatten composite command.
 type FlattenResult struct {
 	Target          Entry
 	PlannedMoves    []FlattenMove
@@ -29,6 +29,7 @@ type FlattenResult struct {
 type flattenDirPlan struct {
 	entry    Entry
 	path     string
+	depth    int
 	hadFiles bool
 	hasFiles bool
 }
@@ -39,7 +40,7 @@ type flattenPlan struct {
 }
 
 // Flatten expands descendant files into the target directory and optionally
-// removes emptied descendant directories.
+// removes emptied descendant directories bottom-up.
 func (s *Session) Flatten(ctx context.Context, target string, opts FlattenOptions) (FlattenResult, error) {
 	result := FlattenResult{}
 
@@ -52,7 +53,7 @@ func (s *Session) Flatten(ctx context.Context, target string, opts FlattenOption
 	}
 	result.Target = targetDir
 
-	targetEntries, err := s.driver.List(ctx, targetDir.ID)
+	targetEntries, err := s.listDirCached(ctx, targetDir)
 	if err != nil {
 		return result, err
 	}
@@ -65,7 +66,7 @@ func (s *Session) Flatten(ctx context.Context, target string, opts FlattenOption
 		if !entry.IsDir() {
 			continue
 		}
-		subPlan, err := s.buildFlattenPlan(ctx, entry, path.Join(targetPath, entry.Name))
+		subPlan, err := s.buildFlattenPlan(ctx, entry, path.Join(targetPath, entry.Name), 1)
 		if err != nil {
 			return result, err
 		}
@@ -98,49 +99,128 @@ func (s *Session) Flatten(ctx context.Context, target string, opts FlattenOption
 	affectedDirIDs := map[string]struct{}{
 		targetDir.ID: {},
 	}
-	for _, file := range plan.files {
-		moved, err := s.driver.Move(ctx, targetDir.ID, file.ID)
-		if err != nil {
-			return result, err
+	if bm, ok := s.driver.(BatchMover); ok && len(plan.files) > 0 {
+		for start := 0; start < len(plan.files); start += DefaultBatchChunkSize {
+			end := start + DefaultBatchChunkSize
+			if end > len(plan.files) {
+				end = len(plan.files)
+			}
+			chunk := plan.files[start:end]
+			ids := make([]string, len(chunk))
+			for i, f := range chunk {
+				ids[i] = f.ID
+			}
+			if err := bm.MoveBatch(ctx, targetDir.ID, ids); err != nil {
+				s.invalidateCachedDirSet(affectedDirIDs)
+				return result, err
+			}
+			for _, f := range chunk {
+				moved := f
+				moved.ParentID = targetDir.ID
+				affectedDirIDs[f.ParentID] = struct{}{}
+				result.Moved = append(result.Moved, moved)
+			}
 		}
-		affectedDirIDs[file.ParentID] = struct{}{}
-		result.Moved = append(result.Moved, moved)
+	} else {
+		for _, file := range plan.files {
+			moved, err := s.driver.Move(ctx, targetDir.ID, file.ID)
+			if err != nil {
+				s.invalidateCachedDirSet(affectedDirIDs)
+				return result, err
+			}
+			affectedDirIDs[file.ParentID] = struct{}{}
+			result.Moved = append(result.Moved, moved)
+		}
+	}
+
+	// Invalidate affected directories right after moves so empty-dir checks see fresh state.
+	if len(result.Moved) > 0 {
+		s.invalidateCachedDirSet(affectedDirIDs)
 	}
 
 	if opts.KeepEmptyDirs {
 		return result, nil
 	}
 
-	result.RemovedDirs = make([]Entry, 0, len(plan.dirs))
+	// Group candidate directories by depth descending so child directories are
+	// removed before their parents are checked for emptiness.
+	byDepth := make(map[int][]flattenDirPlan)
+	depths := make([]int, 0)
 	for _, dir := range plan.dirs {
 		if !dir.hasFiles {
 			continue
 		}
-		entries, err := s.driver.List(ctx, dir.entry.ID)
-		if err != nil {
-			return result, err
+		if _, exists := byDepth[dir.depth]; !exists {
+			depths = append(depths, dir.depth)
 		}
-		if len(entries) != 0 {
+		byDepth[dir.depth] = append(byDepth[dir.depth], dir)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(depths)))
+
+	result.RemovedDirs = make([]Entry, 0, len(plan.dirs))
+	rmAffected := make(map[string]struct{})
+	defer func() {
+		if len(rmAffected) > 0 {
+			s.invalidateCachedDirSet(rmAffected)
+		}
+	}()
+
+	bd, hasBatchDelete := s.driver.(BatchDeleter)
+	for _, depth := range depths {
+		levelDirs := byDepth[depth]
+		emptyDirs := make([]flattenDirPlan, 0, len(levelDirs))
+		for _, dir := range levelDirs {
+			entries, err := s.driver.List(ctx, dir.entry.ID)
+			if err != nil {
+				return result, err
+			}
+			if len(entries) != 0 {
+				continue
+			}
+			emptyDirs = append(emptyDirs, dir)
+		}
+		if len(emptyDirs) == 0 {
 			continue
 		}
-		if err := s.driver.Delete(ctx, dir.entry.ID); err != nil {
-			return result, err
+		if hasBatchDelete {
+			for start := 0; start < len(emptyDirs); start += DefaultBatchChunkSize {
+				end := start + DefaultBatchChunkSize
+				if end > len(emptyDirs) {
+					end = len(emptyDirs)
+				}
+				chunk := emptyDirs[start:end]
+				ids := make([]string, len(chunk))
+				for i, d := range chunk {
+					ids[i] = d.entry.ID
+				}
+				if err := bd.DeleteBatch(ctx, ids); err != nil {
+					return result, err
+				}
+				for _, d := range chunk {
+					rmAffected[d.entry.ParentID] = struct{}{}
+					rmAffected[d.entry.ID] = struct{}{}
+					result.RemovedDirs = append(result.RemovedDirs, d.entry)
+					s.invalidateCwdIfAffected(d.entry.ID, d.path)
+				}
+			}
+			continue
 		}
-		affectedDirIDs[dir.entry.ParentID] = struct{}{}
-		affectedDirIDs[dir.entry.ID] = struct{}{}
-		result.RemovedDirs = append(result.RemovedDirs, dir.entry)
-		s.invalidateCwdIfAffected(dir.path)
-	}
-
-	if len(result.Moved) > 0 || len(result.RemovedDirs) > 0 {
-		s.invalidateCachedDirSet(affectedDirIDs)
+		for _, d := range emptyDirs {
+			if err := s.driver.Delete(ctx, d.entry.ID); err != nil {
+				return result, err
+			}
+			rmAffected[d.entry.ParentID] = struct{}{}
+			rmAffected[d.entry.ID] = struct{}{}
+			result.RemovedDirs = append(result.RemovedDirs, d.entry)
+			s.invalidateCwdIfAffected(d.entry.ID, d.path)
+		}
 	}
 
 	return result, nil
 }
 
-func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath string) (flattenPlan, error) {
-	entries, err := s.driver.List(ctx, dir.ID)
+func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath string, depth int) (flattenPlan, error) {
+	entries, err := s.listDirCached(ctx, dir)
 	if err != nil {
 		return flattenPlan{}, err
 	}
@@ -153,7 +233,7 @@ func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath strin
 	hasFiles := false
 	for _, entry := range entries {
 		if entry.IsDir() {
-			subPlan, err := s.buildFlattenPlan(ctx, entry, path.Join(dirPath, entry.Name))
+			subPlan, err := s.buildFlattenPlan(ctx, entry, path.Join(dirPath, entry.Name), depth+1)
 			if err != nil {
 				return flattenPlan{}, err
 			}
@@ -169,7 +249,7 @@ func (s *Session) buildFlattenPlan(ctx context.Context, dir Entry, dirPath strin
 		plan.files = append(plan.files, entry)
 	}
 
-	plan.dirs = append(plan.dirs, flattenDirPlan{entry: dir, path: dirPath, hadFiles: hadFiles, hasFiles: hasFiles})
+	plan.dirs = append(plan.dirs, flattenDirPlan{entry: dir, path: dirPath, depth: depth, hadFiles: hadFiles, hasFiles: hasFiles})
 	return plan, nil
 }
 

@@ -11,7 +11,7 @@ var fsMvDryRun bool
 
 var fsMvCmd = &cobra.Command{
 	Use:   "mv <src...> <target-dir>",
-	Short: "Move objects into a target directory",
+	Short: "Move objects in batch into a target directory (accepts paths or id:<fid>)",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()

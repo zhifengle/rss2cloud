@@ -9,7 +9,7 @@ import (
 
 var fsCpCmd = &cobra.Command{
 	Use:   "cp <src...> <target-dir>",
-	Short: "Copy objects into a target directory",
+	Short: "Copy objects in batch into a target directory (accepts paths or id:<fid>)",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()

@@ -77,7 +77,7 @@ var fsUploadCmd = &cobra.Command{
 }
 
 func init() {
-	fsUploadCmd.Flags().StringVar(&fsUploadTo, "to", "", "target cloud directory path (required)")
+	fsUploadCmd.Flags().StringVar(&fsUploadTo, "to", "", "target cloud directory path or id:<fid> (required)")
 	fsUploadCmd.Flags().StringVar(&fsUploadName, "name", "", "remote filename (defaults to local basename)")
 	fsCmd.AddCommand(fsUploadCmd)
 }

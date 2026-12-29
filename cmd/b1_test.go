@@ -18,7 +18,8 @@ import (
 func resetB1Flags(t *testing.T) {
 	t.Helper()
 	resetGlobalFlags(t)
-	doctorCheckAuth = false
+	statusLocal = false
+	statusShowConfig = false
 	authImportStdin = false
 	authImportVerify = false
 	rssListSite = ""
@@ -53,16 +54,17 @@ func resetB1Flags(t *testing.T) {
 	fsLsSort = ""
 	fsLsLimit = 0
 	fsMkdirParents = false
-	fsBatchRenameMapFile = ""
-	fsBatchRenameStdin = false
-	fsBatchRenameDryRun = false
-	fsBatchRenameSaveRollback = ""
+	fsCacheTTL = cloudfs.DefaultListCacheTTL
+	fsRenameMapFile = ""
+	fsRenameStdin = false
+	fsRenameDryRun = false
+	fsRenameSaveRollback = ""
 	fsMvDryRun = false
 	fsRmDryRun = false
-	fsSearchMvDryRun = false
 	activeIn = os.Stdin
 	t.Cleanup(func() {
-		doctorCheckAuth = false
+		statusLocal = false
+		statusShowConfig = false
 		authImportStdin = false
 		authImportVerify = false
 		rssListSite = ""
@@ -97,18 +99,18 @@ func resetB1Flags(t *testing.T) {
 		fsLsSort = ""
 		fsLsLimit = 0
 		fsMkdirParents = false
-		fsBatchRenameMapFile = ""
-		fsBatchRenameStdin = false
-		fsBatchRenameDryRun = false
-		fsBatchRenameSaveRollback = ""
+		fsCacheTTL = cloudfs.DefaultListCacheTTL
+		fsRenameMapFile = ""
+		fsRenameStdin = false
+		fsRenameDryRun = false
+		fsRenameSaveRollback = ""
 		fsMvDryRun = false
 		fsRmDryRun = false
-		fsSearchMvDryRun = false
 		activeIn = os.Stdin
 	})
 }
 
-func TestDoctorAndConfigShowMaskSecrets(t *testing.T) {
+func TestStatusLocalAndShowConfigMaskSecrets(t *testing.T) {
 	resetB1Flags(t)
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.sqlite")
@@ -136,25 +138,25 @@ User-Agent = "rss2cloud-test"
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := executeWith([]string{"doctor", "--config", cfgPath, "--json"}, &stdout, &stderr)
+	code := executeWith([]string{"status", "--local", "--config", cfgPath, "--json"}, &stdout, &stderr)
 	if code != ExitOK {
-		t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		t.Fatalf("status --local exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "supersecretseid") {
-		t.Fatalf("doctor leaked plaintext cookie: %s", stdout.String())
+		t.Fatalf("status --local leaked plaintext cookie: %s", stdout.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = executeWith([]string{"config", "show", "--config", cfgPath, "--json"}, &stdout, &stderr)
+	code = executeWith([]string{"status", "--local", "--show-config", "--config", cfgPath, "--json"}, &stdout, &stderr)
 	if code != ExitOK {
-		t.Fatalf("config show exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		t.Fatalf("status --show-config exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	if strings.Contains(stdout.String(), "supersecretcid") || strings.Contains(stdout.String(), "secret_site_cookie") {
-		t.Fatalf("config show leaked plaintext secrets: %s", stdout.String())
+		t.Fatalf("status --show-config leaked plaintext secrets: %s", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "rss2cloud-test") {
-		t.Fatalf("config show dropped non-sensitive header: %s", stdout.String())
+		t.Fatalf("status --show-config dropped non-sensitive header: %s", stdout.String())
 	}
 }
 
@@ -347,7 +349,7 @@ func TestFsSearchRejectsInvalidAndMutexFlags(t *testing.T) {
 	}
 }
 
-func TestDoctorDoesNotCreateDatabaseParent(t *testing.T) {
+func TestStatusDoesNotCreateDatabaseParent(t *testing.T) {
 	resetB1Flags(t)
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "missing-parent", "nested", "test.sqlite")
@@ -358,15 +360,56 @@ func TestDoctorDoesNotCreateDatabaseParent(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := executeWith([]string{"doctor", "--config", cfgPath, "--json"}, &stdout, &stderr)
+	code := executeWith([]string{"status", "--local", "--config", cfgPath, "--json"}, &stdout, &stderr)
 	if code != ExitOK {
-		t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		t.Fatalf("status --local exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(filepath.Dir(dbPath)); !os.IsNotExist(err) {
-		t.Fatalf("doctor created non-existent database parent %s (err=%v)", filepath.Dir(dbPath), err)
+		t.Fatalf("status --local created non-existent database parent %s (err=%v)", filepath.Dir(dbPath), err)
 	}
 	if !strings.Contains(stdout.String(), `"writable": true`) {
 		t.Fatalf("expected writable=true for non-existent db under existing ancestor, got %s", stdout.String())
+	}
+}
+
+func TestRemovedCommandsReturnExit2(t *testing.T) {
+	cases := [][]string{
+		{"doctor", "--json"},
+		{"quota", "--json"},
+		{"config", "show", "--json"},
+		{"auth", "status", "--json"},
+		{"rss", "preview", "--json"},
+		{"fs", "pwd", "--json"},
+		{"fs", "batch-rename", "--json"},
+		{"fs", "search-mv", "/", "ep", "/anime", "--json"},
+		{"fs", "star", "list", "--json"},
+		{"fs", "label", "list", "--json"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args[:len(args)-1], "_"), func(t *testing.T) {
+			resetB1Flags(t)
+			var stdout, stderr bytes.Buffer
+			code := executeWith(args, &stdout, &stderr)
+			if code != ExitInvalidArgs {
+				t.Fatalf("%v exit=%d want=2 stdout=%s stderr=%s", args, code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestFsRenameBatchRejectsPositionalAndMissingInput(t *testing.T) {
+	resetB1Flags(t)
+	var stdout, stderr bytes.Buffer
+	code := executeWith([]string{"fs", "rename", "/a", "b", "--stdin", "--json"}, &stdout, &stderr)
+	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
+		t.Fatalf("expected INVALID_ARGS exit 2, got %d stdout=%s", code, stdout.String())
+	}
+	resetB1Flags(t)
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWith([]string{"fs", "rename", "only-one", "--json"}, &stdout, &stderr)
+	if code != ExitInvalidArgs || !strings.Contains(stdout.String(), "INVALID_ARGS") {
+		t.Fatalf("expected INVALID_ARGS exit 2, got %d stdout=%s", code, stdout.String())
 	}
 }
 

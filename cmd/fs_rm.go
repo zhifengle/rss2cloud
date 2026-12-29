@@ -8,14 +8,11 @@ import (
 	"github.com/zhifengle/rss2cloud/cloudfs"
 )
 
-var (
-	fsRmForce  bool
-	fsRmDryRun bool
-)
+var fsRmDryRun bool
 
 var fsRmCmd = &cobra.Command{
-	Use:   "rm <path...>",
-	Short: "Delete objects (moved to 115 recycle bin)",
+	Use:   "rm <target...>",
+	Short: "Delete objects in batch (moved to 115 recycle bin; accepts paths or id:<fid>)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
@@ -44,7 +41,7 @@ var fsRmCmd = &cobra.Command{
 				return nil
 			}
 			for _, e := range planned {
-				fmt.Fprintf(outWriter(), "would delete: %s\n", e.Name)
+				fmt.Fprintf(outWriter(), "would delete: %s\n", fallbackString(e.Name, e.ID))
 			}
 			return nil
 		}
@@ -63,13 +60,12 @@ var fsRmCmd = &cobra.Command{
 			return nil
 		}
 		for _, e := range deleted {
-			fmt.Fprintf(outWriter(), "deleted: %s\n", e.Name)
+			fmt.Fprintf(outWriter(), "deleted: %s\n", fallbackString(e.Name, e.ID))
 		}
 		return nil
 	},
 }
 
 func init() {
-	fsRmCmd.Flags().BoolVar(&fsRmForce, "force", false, "skip confirmation (reserved)")
 	fsRmCmd.Flags().BoolVar(&fsRmDryRun, "dry-run", false, "resolve and list targets without deleting them")
 }

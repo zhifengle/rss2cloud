@@ -7,8 +7,8 @@ import (
 )
 
 var fsStatCmd = &cobra.Command{
-	Use:   "stat <path>",
-	Short: "Show object metadata",
+	Use:   "stat <target>",
+	Short: "Show object metadata (accepts path or id:<fid>)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()

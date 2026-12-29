@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/deadblue/elevengo"
 	llErrors "github.com/deadblue/elevengo/lowlevel/errors"
 	"github.com/zhifengle/rss2cloud/cloudfs"
+	"github.com/zhifengle/rss2cloud/store"
 )
 
 func TestFileSystemWithOptionPreservesAllOptionalInterfaces(t *testing.T) {
@@ -27,11 +29,14 @@ func TestFileSystemWithOptionPreservesAllOptionalInterfaces(t *testing.T) {
 	if _, ok := driver.(cloudfs.BatchRenamer); !ok {
 		t.Fatal("driver lost cloudfs.BatchRenamer")
 	}
-	if _, ok := driver.(cloudfs.Starrer); !ok {
-		t.Fatal("driver lost cloudfs.Starrer")
+	if _, ok := driver.(cloudfs.BatchDeleter); !ok {
+		t.Fatal("driver lost cloudfs.BatchDeleter")
 	}
-	if _, ok := driver.(cloudfs.Labeler); !ok {
-		t.Fatal("driver lost cloudfs.Labeler")
+	if _, ok := driver.(cloudfs.BatchMover); !ok {
+		t.Fatal("driver lost cloudfs.BatchMover")
+	}
+	if _, ok := driver.(cloudfs.BatchCopier); !ok {
+		t.Fatal("driver lost cloudfs.BatchCopier")
 	}
 	if _, ok := driver.(cloudfs.LinkProvider); !ok {
 		t.Fatal("driver lost cloudfs.LinkProvider")
@@ -41,13 +46,30 @@ func TestFileSystemWithOptionPreservesAllOptionalInterfaces(t *testing.T) {
 	}
 }
 
-func TestLabelColorRoundTripAndValidation(t *testing.T) {
-	c, err := parseLabelColor("purple")
-	if err != nil || formatLabelColor(c) != "purple" {
-		t.Fatalf("unexpected color mapping: %v %v", c, err)
+func TestResolveAppVersionCachesInSQLite(t *testing.T) {
+	st, err := store.NewWithPath(filepath.Join(t.TempDir(), "ver.sqlite"))
+	if err != nil {
+		t.Fatalf("NewWithPath: %v", err)
 	}
-	if _, err := parseLabelColor("neon"); err == nil {
-		t.Fatal("expected error for invalid label color")
+	defer st.Close()
+
+	prev := fetchAppVersionFunc
+	defer func() { fetchAppVersionFunc = prev }()
+
+	calls := 0
+	fetchAppVersionFunc = func() (string, error) {
+		calls++
+		return "27.0.9", nil
+	}
+
+	if got := resolveAppVersion(st, false); got != "27.0.9" || calls != 1 {
+		t.Fatalf("first resolve = (%q, calls=%d), want (27.0.9, 1)", got, calls)
+	}
+	if got := resolveAppVersion(st, false); got != "27.0.9" || calls != 1 {
+		t.Fatalf("cached resolve = (%q, calls=%d), want (27.0.9, 1)", got, calls)
+	}
+	if got := resolveAppVersion(st, true); got != "27.0.9" || calls != 2 {
+		t.Fatalf("skipCache resolve = (%q, calls=%d), want (27.0.9, 2)", got, calls)
 	}
 }
 

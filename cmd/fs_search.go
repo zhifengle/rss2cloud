@@ -46,7 +46,7 @@ func parseFileTypeFlag(raw string) (int, string, error) {
 
 var fsSearchCmd = &cobra.Command{
 	Use:   "search <search-root> <keyword>",
-	Short: "Search files under a cloud directory (read-only)",
+	Short: "Search files under a cloud directory (read-only; root accepts path or id:<fid>)",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		keyword := strings.TrimSpace(args[1])

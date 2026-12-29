@@ -68,8 +68,8 @@ func sanitizeLinkResult(res cloudfs.LinkResult, includeCookie bool) map[string]a
 }
 
 var fsLinkCmd = &cobra.Command{
-	Use:   "link <path>",
-	Short: "Get a download, video play, or image URL ticket (cookies masked by default)",
+	Use:   "link <target>",
+	Short: "Get a download, video play, or image URL ticket (cookies masked by default; accepts path or id:<fid>)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		kind, err := parseLinkKindFlag(fsLinkKind)

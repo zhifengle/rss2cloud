@@ -19,33 +19,10 @@ var (
 
 	authCmd = &cobra.Command{
 		Use:   "auth",
-		Short: "Inspect, login, or import 115 authentication state",
-	}
-
-	authStatusCmd = &cobra.Command{
-		Use:   "status",
-		Short: "Check current 115 authentication status",
+		Short: "Login to 115 or import cookies",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := initAgent(cmd); err != nil {
-				return err
-			}
-			user, err := pAgent.GetUserInfo()
-			if err != nil {
-				return err
-			}
-			data := map[string]any{
-				"authenticated":  true,
-				"user_id_masked": config.MaskValue(strconv.Itoa(user.Id)),
-				"user_name":      user.Name,
-				"is_vip":         user.IsVip,
-			}
-			if globalJSON {
-				writeJSONSuccess(cmd, data)
-				return nil
-			}
-			fmt.Fprintf(outWriter(), "authenticated: true user=%s (%s) vip=%v\n", user.Name, data["user_id_masked"], user.IsVip)
-			return nil
+			return cmd.Help()
 		},
 	}
 
@@ -188,6 +165,6 @@ func inReader() io.Reader {
 func init() {
 	authImportCmd.Flags().BoolVar(&authImportStdin, "stdin", false, "read Cookie header from stdin")
 	authImportCmd.Flags().BoolVar(&authImportVerify, "verify", false, "verify cookies against 115 before writing")
-	authCmd.AddCommand(authStatusCmd, authLoginCmd, authImportCmd)
+	authCmd.AddCommand(authLoginCmd, authImportCmd)
 	rootCmd.AddCommand(authCmd)
 }

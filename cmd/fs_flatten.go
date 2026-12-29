@@ -15,7 +15,7 @@ var (
 
 var fsFlattenCmd = &cobra.Command{
 	Use:   "flatten <dir>",
-	Short: "Flatten descendant files into the target directory",
+	Short: "Flatten descendant files into the target directory (accepts path or id:<fid>)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()

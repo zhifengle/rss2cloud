@@ -21,7 +21,11 @@ var (
 
 	rssCmd = &cobra.Command{
 		Use:   "rss",
-		Short: "Inspect, preview, and run RSS subscriptions",
+		Short: "List and run RSS subscriptions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
 	rssListCmd = &cobra.Command{
@@ -85,81 +89,78 @@ var (
 		},
 	}
 
-	rssPreviewCmd = &cobra.Command{
-		Use:   "preview [url]",
-		Short: "Fetch, filter, and check local dedup for RSS feeds without submitting to 115",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, _, err := config.LoadWithOptions(buildCLIParams(cmd), config.LoadOptions{RSS: true, Sites: true})
-			if err != nil {
-				return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
-			}
-			request.ApplyConfig(cfg)
-			rsssite.SetConfigPath(globalConfigPath)
-			if rssJsonPath != "" {
-				rsssite.SetRssJsonPath(rssJsonPath)
-			}
-			feeds, err := selectRSSFeeds(cfg, args, rssTargetName, rssTargetAll)
-			if err != nil {
-				return err
-			}
-
-			var st *store.Store
-			if !cfg.P115.DisableCache {
-				if _, statErr := os.Stat(cfg.Database.Path); statErr == nil {
-					opened, openErr := store.NewWithPath(cfg.Database.Path)
-					if openErr != nil {
-						return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, openErr), openErr)
-					}
-					st = opened
-					defer st.Close()
-				} else if !os.IsNotExist(statErr) {
-					return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, statErr), statErr)
-				}
-			}
-
-			previews := make([]p115.FeedPreview, 0, len(feeds))
-			var firstErr error
-			failed := 0
-			for _, f := range feeds {
-				fc := f
-				prev, prevErr := p115.PreviewRssFeed(&fc, st, cfg.P115.DisableCache)
-				previews = append(previews, prev)
-				if prevErr != nil {
-					failed++
-					if firstErr == nil {
-						firstErr = prevErr
-					}
-				}
-			}
-			if firstErr != nil {
-				return withPartialDetails(firstErr, map[string]any{
-					"feeds":        previews,
-					"total_feeds":  len(previews),
-					"failed_feeds": failed,
-				})
-			}
-			if globalJSON {
-				writeJSONSuccess(cmd, map[string]any{
-					"total_feeds":  len(previews),
-					"failed_feeds": failed,
-					"feeds":        previews,
-				})
-				return nil
-			}
-			for _, p := range previews {
-				fmt.Fprintf(outWriter(), "[%s] fetched=%d matched=%d filtered=%d skipped_cached=%d pending=%d\n",
-					p.Name, p.Fetched, p.Matched, p.Filtered, p.SkippedCached, p.PendingCount)
-			}
-			return nil
-		},
-	}
-
 	rssRunCmd = &cobra.Command{
 		Use:   "run [url]",
-		Short: "Execute RSS feeds and submit offline tasks to 115",
+		Short: "Execute RSS feeds and submit offline tasks to 115 (use --dry-run to preview without 115 auth)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if rssRunDryRun {
+				cfg, _, err := config.LoadWithOptions(buildCLIParams(cmd), config.LoadOptions{RSS: true, Sites: true})
+				if err != nil {
+					return newCLIError(ExitInvalidArgs, "CONFIG_ERROR", err.Error(), err)
+				}
+				request.ApplyConfig(cfg)
+				rsssite.SetConfigPath(globalConfigPath)
+				if rssJsonPath != "" {
+					rsssite.SetRssJsonPath(rssJsonPath)
+				}
+				feeds, err := selectRSSFeeds(cfg, args, rssTargetName, rssTargetAll)
+				if err != nil {
+					return err
+				}
+
+				var st *store.Store
+				if !cfg.P115.DisableCache {
+					if _, statErr := os.Stat(cfg.Database.Path); statErr == nil {
+						opened, openErr := store.NewWithPath(cfg.Database.Path)
+						if openErr != nil {
+							return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, openErr), openErr)
+						}
+						st = opened
+						defer st.Close()
+					} else if !os.IsNotExist(statErr) {
+						return newCLIError(ExitGeneralError, "PROVIDER_FAILURE", fmt.Sprintf("open database %s: %v", cfg.Database.Path, statErr), statErr)
+					}
+				}
+
+				previews := make([]p115.FeedPreview, 0, len(feeds))
+				var firstErr error
+				failed := 0
+				for _, f := range feeds {
+					fc := f
+					prev, prevErr := p115.PreviewRssFeed(&fc, st, cfg.P115.DisableCache)
+					previews = append(previews, prev)
+					if prevErr != nil {
+						failed++
+						if firstErr == nil {
+							firstErr = prevErr
+						}
+					}
+				}
+				if firstErr != nil {
+					return withPartialDetails(firstErr, map[string]any{
+						"dry_run":      true,
+						"feeds":        previews,
+						"total_feeds":  len(previews),
+						"failed_feeds": failed,
+					})
+				}
+				if globalJSON {
+					writeJSONSuccess(cmd, map[string]any{
+						"dry_run":      true,
+						"total_feeds":  len(previews),
+						"failed_feeds": failed,
+						"feeds":        previews,
+					})
+					return nil
+				}
+				for _, p := range previews {
+					fmt.Fprintf(outWriter(), "[%s] fetched=%d matched=%d filtered=%d skipped_cached=%d pending=%d\n",
+						p.Name, p.Fetched, p.Matched, p.Filtered, p.SkippedCached, p.PendingCount)
+				}
+				return nil
+			}
+
 			cfg, err := initAgent(cmd)
 			if err != nil {
 				return err
@@ -173,10 +174,10 @@ var (
 			if err != nil {
 				return err
 			}
-			res, runErr := pAgent.RunRssFeeds(feeds, rssRunDryRun)
+			res, runErr := pAgent.RunRssFeeds(feeds, false)
 			if runErr != nil {
 				return withPartialDetails(runErr, map[string]any{
-					"dry_run":      rssRunDryRun,
+					"dry_run":      false,
 					"feeds":        res.Feeds,
 					"total_feeds":  res.TotalFeeds,
 					"failed_feeds": res.FailedFeeds,
@@ -184,7 +185,7 @@ var (
 			}
 			if globalJSON {
 				writeJSONSuccess(cmd, map[string]any{
-					"dry_run":      rssRunDryRun,
+					"dry_run":      false,
 					"total_feeds":  res.TotalFeeds,
 					"failed_feeds": res.FailedFeeds,
 					"feeds":        res.Feeds,
@@ -253,12 +254,10 @@ func selectRSSFeeds(cfg *config.Config, args []string, name string, all bool) ([
 
 func init() {
 	rssListCmd.Flags().StringVar(&rssListSite, "site", "", "filter by site host")
-	rssPreviewCmd.Flags().StringVar(&rssTargetName, "name", "", "select feed by configured name")
-	rssPreviewCmd.Flags().BoolVar(&rssTargetAll, "all", false, "preview all configured feeds")
 	rssRunCmd.Flags().StringVar(&rssTargetName, "name", "", "select feed by configured name")
 	rssRunCmd.Flags().BoolVar(&rssTargetAll, "all", false, "run all configured feeds")
-	rssRunCmd.Flags().BoolVar(&rssRunDryRun, "dry-run", false, "validate and preview without submitting to 115")
+	rssRunCmd.Flags().BoolVar(&rssRunDryRun, "dry-run", false, "fetch, filter, and check local dedup without 115 auth or submission")
 
-	rssCmd.AddCommand(rssListCmd, rssPreviewCmd, rssRunCmd)
+	rssCmd.AddCommand(rssListCmd, rssRunCmd)
 	rootCmd.AddCommand(rssCmd)
 }

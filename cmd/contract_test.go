@@ -29,8 +29,6 @@ func resetGlobalFlags(t *testing.T) {
 	clearTaskNum = 0
 	fsCwd = ""
 	fsRootID = ""
-	fsSearchMvType = "all"
-	fsSearchMvExt = ""
 	fsFlattenDryRun = false
 	fsFlattenKeepEmptyDirs = false
 	historyLimit = 20
@@ -44,8 +42,6 @@ func resetGlobalFlags(t *testing.T) {
 		globalConfigPath = ""
 		globalNonInteractive = false
 		globalQuiet = false
-		fsSearchMvType = "all"
-		fsSearchMvExt = ""
 		fsFlattenDryRun = false
 		fsFlattenKeepEmptyDirs = false
 		historyLimit = 20
@@ -242,22 +238,6 @@ func TestFsShellNonInteractiveJSONReturnsExit2(t *testing.T) {
 		t.Fatalf("invalid JSON: %v; raw=%q", err, stdout.String())
 	}
 	if env.OK || env.Command != "fs.shell" || env.Error == nil || env.Error.Code != "NON_INTERACTIVE_UNSUPPORTED" {
-		t.Fatalf("unexpected envelope: %+v", env)
-	}
-}
-
-func TestFsSearchMvRejectsMutuallyExclusiveTypeAndExt(t *testing.T) {
-	resetGlobalFlags(t)
-	var stdout, stderr bytes.Buffer
-	code := executeWith([]string{"fs", "search-mv", "/", "ep", "/anime", "--type", "4", "--ext", "mkv", "--json"}, &stdout, &stderr)
-	if code != ExitInvalidArgs {
-		t.Fatalf("exit code = %d, want %d; stdout=%s stderr=%s", code, ExitInvalidArgs, stdout.String(), stderr.String())
-	}
-	var env jsonEnvelope
-	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
-		t.Fatalf("invalid JSON: %v; raw=%q", err, stdout.String())
-	}
-	if env.OK || env.Error == nil || env.Error.Code != "INVALID_ARGS" {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 }

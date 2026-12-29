@@ -233,7 +233,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&qrLogin, "qrcode", "q", false, "login 115 by qrcode")
 	magnetCmd.Flags().StringVarP(&linkUrl, "link", "l", "", "magnet link")
 	magnetCmd.Flags().StringVar(&cid, "cid", "", "cid (mutually exclusive with --dir)")
-	magnetCmd.Flags().StringVar(&magnetDir, "dir", "", "cloud target directory path (mutually exclusive with --cid)")
+	magnetCmd.Flags().StringVar(&magnetDir, "dir", "", "cloud target directory path or id:<fid> (mutually exclusive with --cid)")
 	magnetCmd.Flags().StringVar(&savepath, "savepath", "", "save path")
 	magnetCmd.Flags().StringVar(&textFile, "text", "", "text file")
 	magnetCmd.Flags().BoolVar(&magnetStdin, "stdin", false, "read magnet links from stdin (one per line)")

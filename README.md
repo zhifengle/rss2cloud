@@ -37,13 +37,13 @@ url = "https://mikanani.me/RSS/Bangumi?bangumiId=2739&subgroupid=12"
 
 ```bash
 rss2cloud auth login
-rss2cloud doctor --check-auth
+rss2cloud status
 ```
 
 3. 预览规则并添加离线任务：
 
 ```bash
-rss2cloud rss preview --name frieren
+rss2cloud rss run --name frieren --dry-run
 rss2cloud rss run --name frieren
 ```
 
@@ -81,7 +81,7 @@ npx skills add zhifengle/rss2cloud --skill rss2cloud -g
 - [CLI 使用指南](./docs/cli-usage.md)
 - [配置文件说明](./docs/config-files.md)
 - [Linux systemd 安装](./docs/linux-systemd-install.md)
-- [完整文档目录](./docs/README.md)（架构说明、`cloudfs` 契约、设计文档等）
+- [完整文档目录](./docs/README.md)
 
 ## 相关项目
 

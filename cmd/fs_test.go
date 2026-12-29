@@ -179,39 +179,12 @@ func TestCpRequiresAtLeastTwoArgs(t *testing.T) {
 	}
 }
 
-func TestSearchMvRequiresExactlyThreeArgs(t *testing.T) {
-	if err := fsSearchMvCmd.Args(fsSearchMvCmd, []string{"one", "two"}); err == nil {
-		t.Fatal("expected error for two args to search-mv")
-	}
-}
-
-func TestSearchMvAliasIncludesSearchUnderscoreMv(t *testing.T) {
-	found := false
-	for _, alias := range fsSearchMvCmd.Aliases {
-		if alias == "search_mv" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("expected search_mv alias on search-mv command")
-	}
-}
-
 func TestFlattenRequiresExactlyOneArg(t *testing.T) {
 	if err := fsFlattenCmd.Args(fsFlattenCmd, []string{}); err == nil {
 		t.Fatal("expected error for zero args to flatten")
 	}
 	if err := fsFlattenCmd.Args(fsFlattenCmd, []string{"a", "b"}); err == nil {
 		t.Fatal("expected error for two args to flatten")
-	}
-}
-
-func TestRenameRequiresExactlyTwoArgs(t *testing.T) {
-	if err := fsRenameCmd.Args(fsRenameCmd, []string{"path"}); err == nil {
-		t.Fatal("expected error for single arg to rename")
-	}
-	if err := fsRenameCmd.Args(fsRenameCmd, []string{"a", "b", "c"}); err == nil {
-		t.Fatal("expected error for three args to rename")
 	}
 }
 
@@ -236,9 +209,9 @@ func TestConfigureSessionListCacheTTLUsesFlagValue(t *testing.T) {
 	}
 }
 
-func TestFsListCacheTTLDefault(t *testing.T) {
-	if fsListCacheTTL != cloudfs.DefaultListCacheTTL {
-		t.Fatalf("expected default fs list cache TTL %v, got %v", cloudfs.DefaultListCacheTTL, fsListCacheTTL)
+func TestFsCacheTTLDefault(t *testing.T) {
+	if fsCacheTTL != cloudfs.DefaultListCacheTTL {
+		t.Fatalf("expected default fs cache TTL %v, got %v", cloudfs.DefaultListCacheTTL, fsCacheTTL)
 	}
 }
 
@@ -297,19 +270,6 @@ func TestMvTargetMustBeDirectory(t *testing.T) {
 	_, err := s.Mv(ctx, "/notes.txt", "/anime")
 	if err == nil {
 		t.Fatal("expected error when target is not a directory")
-	}
-}
-
-func TestSearchMoveMovesMatches(t *testing.T) {
-	ctx := context.Background()
-	s := newTestSession(t)
-
-	results, err := s.SearchMove(ctx, "/anime", "episode", "/", cloudfs.SearchOptions{})
-	if err != nil {
-		t.Fatalf("SearchMove failed: %v", err)
-	}
-	if len(results) != 1 || results[0].ID != "3" {
-		t.Fatalf("unexpected SearchMove results: %+v", results)
 	}
 }
 

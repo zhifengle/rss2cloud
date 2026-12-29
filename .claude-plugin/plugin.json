@@ -1,6 +1,7 @@
 {
   "name": "rss2cloud",
-  "description": "Operate 115 cloud storage, RSS/magnet offline downloads, batch rename, uploads, labels, stars, and download/play tickets via the rss2cloud CLI with unified JSON envelopes and structured exit codes.",
+  "version": "0.4.0",
+  "description": "Operate 115 cloud storage, RSS/magnet offline downloads, batch move/copy/delete/rename, uploads, and download/play tickets via the rss2cloud CLI with unified JSON envelopes and structured exit codes.",
   "author": {
     "name": "zhifengle",
     "url": "https://github.com/zhifengle"

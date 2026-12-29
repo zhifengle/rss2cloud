@@ -15,10 +15,6 @@ import (
 type FileSystemOption struct {
 	// RootID overrides the logical root directory (default "0").
 	RootID string
-	// PageSize is a hint for list page size.
-	// Note: elevengo does not expose per-call page size control; this field is
-	// reserved for future use or a lower-level workaround.
-	PageSize int
 	// OperationLimiter is an optional rate limiter applied inside FileSystem
 	// so optional capability interfaces (Searcher, BatchRenamer, etc.) are
 	// never masked by an outer decorator wrapper.
@@ -28,10 +24,9 @@ type FileSystemOption struct {
 const defaultRootID = "0"
 
 type FileSystem struct {
-	agent    *elevengo.Agent
-	rootID   string
-	pageSize int
-	limiter  cloudfs.Limiter
+	agent   *elevengo.Agent
+	rootID  string
+	limiter cloudfs.Limiter
 }
 
 // NewFileSystem creates a FileSystem with default options.
@@ -46,10 +41,9 @@ func NewFileSystemWithOption(agent *elevengo.Agent, opt FileSystemOption) *FileS
 		rootID = defaultRootID
 	}
 	return &FileSystem{
-		agent:    agent,
-		rootID:   rootID,
-		pageSize: opt.PageSize,
-		limiter:  opt.OperationLimiter,
+		agent:   agent,
+		rootID:  rootID,
+		limiter: opt.OperationLimiter,
 	}
 }
 
@@ -222,6 +216,18 @@ func (fs *FileSystem) Move(ctx context.Context, targetDirID, entryID string) (cl
 	return fs.Stat(ctx, entryID)
 }
 
+func (fs *FileSystem) MoveBatch(ctx context.Context, targetDirID string, entryIDs []string) error {
+	if len(entryIDs) == 0 {
+		return nil
+	}
+	if targetDirID == "" {
+		targetDirID = fs.rootID
+	}
+	return fs.runThrottledMutation(ctx, "fs.move", func() error {
+		return fs.agent.FileMove(targetDirID, entryIDs)
+	})
+}
+
 func (fs *FileSystem) Copy(ctx context.Context, targetDirID, entryID string) error {
 	if targetDirID == "" {
 		targetDirID = fs.rootID
@@ -231,9 +237,30 @@ func (fs *FileSystem) Copy(ctx context.Context, targetDirID, entryID string) err
 	})
 }
 
+func (fs *FileSystem) CopyBatch(ctx context.Context, targetDirID string, entryIDs []string) error {
+	if len(entryIDs) == 0 {
+		return nil
+	}
+	if targetDirID == "" {
+		targetDirID = fs.rootID
+	}
+	return fs.runThrottledMutation(ctx, "fs.copy", func() error {
+		return fs.agent.FileCopy(targetDirID, entryIDs)
+	})
+}
+
 func (fs *FileSystem) Delete(ctx context.Context, entryID string) error {
 	return fs.runThrottledMutation(ctx, "fs.delete", func() error {
 		return fs.agent.FileDelete([]string{entryID})
+	})
+}
+
+func (fs *FileSystem) DeleteBatch(ctx context.Context, entryIDs []string) error {
+	if len(entryIDs) == 0 {
+		return nil
+	}
+	return fs.runThrottledMutation(ctx, "fs.delete", func() error {
+		return fs.agent.FileDelete(entryIDs)
 	})
 }
 

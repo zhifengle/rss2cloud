@@ -393,44 +393,6 @@ func TestSearchReturnsRecursiveFileMatches(t *testing.T) {
 	}
 }
 
-func TestSearchMoveMovesMatchesIntoTargetDir(t *testing.T) {
-	ctx := context.Background()
-	s, _ := NewSession(ctx, newFakeDriver())
-
-	results, err := s.SearchMove(ctx, "/anime", "episode", "/", SearchOptions{})
-	if err != nil {
-		t.Fatalf("SearchMove failed: %v", err)
-	}
-	if len(results) != 2 {
-		t.Fatalf("expected 2 moved entries, got %+v", results)
-	}
-	for _, entry := range results {
-		if entry.ParentID != "0" {
-			t.Fatalf("expected moved entry under root, got %+v", entry)
-		}
-	}
-}
-
-func TestSearchMoveRejectsDuplicateTargetNames(t *testing.T) {
-	ctx := context.Background()
-	d := newFakeDriver()
-	d.entries["6"] = Entry{ID: "6", ParentID: "0", Name: "episode.mkv", Type: EntryTypeFile}
-	d.children["0"] = append(d.children["0"], "6")
-
-	s, _ := NewSession(ctx, d)
-	results, err := s.SearchMove(ctx, "/anime", "episode", "/", SearchOptions{})
-	if !errors.Is(err, ErrAlreadyExists) {
-		t.Fatalf("expected ErrAlreadyExists, got %v", err)
-	}
-	if len(results) != 0 {
-		t.Fatalf("expected no moved results on conflict, got %+v", results)
-	}
-	entry, statErr := s.Stat(ctx, "/anime/episode.mkv")
-	if statErr != nil || entry.ParentID != "1" {
-		t.Fatalf("expected original file to stay put, got entry=%+v err=%v", entry, statErr)
-	}
-}
-
 func TestFlattenRequiresDirectory(t *testing.T) {
 	ctx := context.Background()
 	s, _ := NewSession(ctx, newFakeDriver())
@@ -719,49 +681,6 @@ func TestMvInvalidatesSourceAndTargetDirectoryCachesOnly(t *testing.T) {
 	}
 }
 
-func TestSearchMoveInvalidatesOnlyMovedDirectories(t *testing.T) {
-	ctx := context.Background()
-	d := newCountingFakeDriver()
-	s, _ := NewSession(ctx, d)
-
-	if _, err := s.Ls(ctx, "/"); err != nil {
-		t.Fatalf("Ls(/) failed: %v", err)
-	}
-	if _, err := s.Ls(ctx, "/anime"); err != nil {
-		t.Fatalf("Ls(/anime) failed: %v", err)
-	}
-	if _, err := s.Ls(ctx, "/anime/sub"); err != nil {
-		t.Fatalf("Ls(/anime/sub) failed: %v", err)
-	}
-	rootBefore := d.listCalls["0"]
-	animeBefore := d.listCalls["1"]
-	subBefore := d.listCalls["3"]
-
-	if _, err := s.SearchMove(ctx, "/anime", "episode", "/", SearchOptions{}); err != nil {
-		t.Fatalf("SearchMove failed: %v", err)
-	}
-
-	if _, err := s.Ls(ctx, "/"); err != nil {
-		t.Fatalf("Ls(/) after search-move failed: %v", err)
-	}
-	if _, err := s.Ls(ctx, "/anime"); err != nil {
-		t.Fatalf("Ls(/anime) after search-move failed: %v", err)
-	}
-	if _, err := s.Ls(ctx, "/anime/sub"); err != nil {
-		t.Fatalf("Ls(/anime/sub) after search-move failed: %v", err)
-	}
-
-	if got := d.listCalls["0"] - rootBefore; got != 2 {
-		t.Fatalf("expected root list to be read once for planning and once after invalidation, got delta %d", got)
-	}
-	if got := d.listCalls["1"] - animeBefore; got != 1 {
-		t.Fatalf("expected /anime list to reload once after invalidation, got delta %d", got)
-	}
-	if got := d.listCalls["3"] - subBefore; got != 1 {
-		t.Fatalf("expected /anime/sub list to reload once after invalidation, got delta %d", got)
-	}
-}
-
 func TestFlattenKeepsUnrelatedDirectoryCacheWarm(t *testing.T) {
 	ctx := context.Background()
 	d := newCountingFakeDriver()
@@ -796,8 +715,8 @@ func TestFlattenKeepsUnrelatedDirectoryCacheWarm(t *testing.T) {
 	if got := d.listCalls["6"] - docsBefore; got != 0 {
 		t.Fatalf("expected unrelated /docs cache to stay warm, got delta %d", got)
 	}
-	if got := d.listCalls["1"] - animeBefore; got != 2 {
-		t.Fatalf("expected /anime to be read once for planning and once after invalidation, got delta %d", got)
+	if got := d.listCalls["1"] - animeBefore; got != 1 {
+		t.Fatalf("expected /anime planning to reuse cache and reload once after invalidation, got delta %d", got)
 	}
 }
 

@@ -200,6 +200,9 @@ func (s *Session) BatchRename(ctx context.Context, inputs []BatchRenameInput, dr
 		return result, err
 	}
 	s.invalidateCachedDirSet(affectedParents)
+	for _, item := range result.Planned {
+		s.refreshCwdAfterRename(item.ID, item.Path, item.NewName)
+	}
 	result.Applied = append(result.Applied, result.Planned...)
 	return result, nil
 }
